@@ -151,7 +151,6 @@ def actions_from_analysis(project_analysis: dict) -> dict[str, str]:
 # The QC team's template, character for character (same text as the
 # #QC TEAM TEMPLATES block of prompts/script_generate_prompt.txt).
 _TEMPLATE_BLOCK = r"""import { Given, When, Then } from "@badeball/cypress-cucumber-preprocessor";
-const creds = Cypress.env('TestConnections').UILogin;
 
 Then("I select {string} in the {string} picklist field", (value, field) => {
   if (!value || !String(value).trim()) {
@@ -200,31 +199,8 @@ Then("I click the Delete button", () => {
 });
 
 beforeEach(() => {
-  loginSession();
+  cy.loginSession();
 });
-
-function loginSession() {
-  cy.visit(Cypress.config('baseUrl'), {
-    timeout: 120000,
-    failOnStatusCode: false,
-  });
-  cy.get('body').then($body => {
-    if ($body.find('[data-cy="Database-Input"]').length === 0) {
-      cy.get('.login-btn', { timeout: 60000 }).click();
-    }
-  });
-  cy.get('[data-cy="Database-Input"]', { timeout: 30000 })
-    .should('be.visible')
-    .type(creds.dbName);
-  cy.get('.btn-submit').click();
-  cy.get('[data-cy="Username-Input"]', { timeout: 90000 })
-    .should('be.visible')
-    .type(creds.userName);
-  cy.get('[data-cy="Password-Input"]')
-    .type(creds.password, { log: false });
-  cy.get('.signin-button').click();
-  cy.wait(5000);
-}
 """
 
 # Everything below the template. __CONTROLS__ / __ACTIONS__ are replaced with JSON.

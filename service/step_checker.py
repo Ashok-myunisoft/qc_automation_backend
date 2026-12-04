@@ -642,18 +642,11 @@ def _template_blocks(script: str) -> dict[str, list[str]]:
                 end = _balanced_end(src, src.rfind("(", 0, pos), "(", ")")
                 if end != -1:
                     blocks.setdefault(_js_unescape(read[0]), []).append(_norm(src[m.start():end + 1]))
-    for name, pat in (("beforeEach", r"\bbeforeEach\s*\("), ("loginSession", r"\bfunction\s+loginSession\s*\(")):
+    for name, pat in (("beforeEach", r"\bbeforeEach\s*\("),):
         for m in re.finditer(pat, src):
-            if name == "beforeEach":
-                end = _balanced_end(src, m.end() - 1, "(", ")")
-            else:
-                brace = src.find("{", m.end())
-                end = _balanced_end(src, brace, "{", "}") if brace != -1 else -1
+            end = _balanced_end(src, m.end() - 1, "(", ")")
             if end != -1:
                 blocks.setdefault(name, []).append(_norm(src[m.start():end + 1]))
-    creds = re.search(r"const\s+creds\s*=[^\n;]*", src)
-    if creds:
-        blocks["creds"] = [_norm(creds.group(0))]
     return blocks
 
 
@@ -673,4 +666,12 @@ def qc_template_intact(original_script: str, new_script: str) -> bool:
             return False
         if any(b not in bodies for b in kept) or len(kept) > len(bodies):
             return False
+    # New shared-login scripts must not reintroduce the old per-file login
+    # implementation during an AI repair. Legacy scripts that already contain
+    # it are still compared against their original template above.
+    if (
+        not re.search(r"\bfunction\s+loginSession\s*\(", original_script or "")
+        and re.search(r"\bfunction\s+loginSession\s*\(", new_script or "")
+    ):
+        return False
     return True

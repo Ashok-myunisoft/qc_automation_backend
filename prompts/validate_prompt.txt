@@ -57,7 +57,6 @@ against it.
 REFERENCE TEMPLATE BLOCK:
 
 import { Given, When, Then } from "@badeball/cypress-cucumber-preprocessor";
-const creds = Cypress.env('TestConnections').UILogin;
 
 Then("I select {string} in the {string} picklist field", (value, field) => {
   cy.get(`[data-cy="${field}-PickListDrop"]`).click({ force: true });
@@ -93,45 +92,22 @@ Then("I click the Delete button", () => {
 });
 
 beforeEach(() => {
-  loginSession();
+  cy.loginSession();
 });
-
-function loginSession() {
-  cy.visit(Cypress.config('baseUrl'), {
-    timeout: 120000,
-    failOnStatusCode: false,
-  });
-  cy.get('body').then($body => {
-    if ($body.find('[data-cy="Database-Input"]').length === 0) {
-      cy.get('.login-btn', { timeout: 60000 }).click();
-    }
-  });
-  cy.get('[data-cy="Database-Input"]', { timeout: 30000 })
-    .should('be.visible')
-    .type(creds.dbName);
-  cy.get('.btn-submit').click();
-  cy.get('[data-cy="Username-Input"]', { timeout: 90000 })
-    .should('be.visible')
-    .type(creds.userName);
-  cy.get('[data-cy="Password-Input"]')
-    .type(creds.password, { log: false });
-  cy.get('.signin-button').click();
-  cy.wait(5000);
-}
 
 Check, and report each failure as a finding:
 
-a) TEMPLATE PRESENT AND UNALTERED — each of the four template steps,
-   `beforeEach`, `loginSession`, and the `creds` line must exist in the script
+a) TEMPLATE PRESENT AND UNALTERED — each of the four template steps and the
+   one `beforeEach` calling `cy.loginSession()` must exist in the script
    and be identical to the reference, ignoring only whitespace/indentation and
    trailing semicolons. A missing template item is CRITICAL. A changed
    selector, wait value, step text, option or statement order inside a
    template item (the template was altered) is CRITICAL. Quote the altered line
-   in the finding. Do NOT flag the template's own `cy.wait(<ms>)` calls, its
-   missing `.should()` waits or its login flow under any other area — those
-   are mandated by the QC team.
-b) NO DUPLICATES — each template step expression, `beforeEach` and
-   `loginSession` appears exactly once. A second step definition whose
+   in the finding. Do NOT flag the template's own `cy.wait(<ms>)` calls or its
+   missing `.should()` waits under any other area — those are mandated by the
+   QC team.
+b) NO DUPLICATES — each template step expression and `beforeEach` appears
+   exactly once. A second step definition whose
    expression could also match a template step (for example another
    "I select {string} in the {string} ..." or "I enter {string} in the
    {string} ..." step, or a second confirmation-message / Delete step) is
@@ -139,8 +115,8 @@ b) NO DUPLICATES — each template step expression, `beforeEach` and
    "... in the {string} combobox field", "... date field", "... radio field",
    "... checkbox field" and "... textarea field" are distinct, fully-specified
    expressions that cannot match the picklist / input template steps - they are
-   NOT ambiguous and must not be reported. A second `beforeEach` or a second login function
-   is CRITICAL.
+   NOT ambiguous and must not be reported. A second `beforeEach`, a local
+   `function loginSession`, or an in-script `cy.session()` login is CRITICAL.
 c) EVERY FEATURE STEP HAS A DEFINITION — list every distinct step sentence in
    the feature (after removing the Given/When/Then/And/But keyword, with each
    "<Placeholder>" and each quoted value treated as a {string} slot). Each must
@@ -286,13 +262,16 @@ Check:
 ## 5. Login & Navigation Structure Validation
 
 Check:
-- The script has exactly one login path — the template `beforeEach`/`loginSession()`
-  flow (see section 0) — never a second one, never none.
+- The script has exactly one login path — the template
+  `beforeEach`/`cy.loginSession()` flow (see section 0). `cy.loginSession()` is
+  supplied by `cypress/support/session-helpers.js`; never add another local
+  login path.
 - The navigation step handler's parameter arity (2-part vs. 3-part path)
   matches what the feature's Background actually uses. A mismatch (e.g.
   feature uses a 3-part path but the script only implements a 2-string
   handler) is a CRITICAL finding — the scenario cannot run at all.
-- No `cy.session()` wraps the login flow.
+- The generated script does not define `loginSession`, read `UILogin`
+  credentials, or call `cy.session()`; those belong only in Cypress support.
 
 
 ## 6. Test Data Cleanup Validation

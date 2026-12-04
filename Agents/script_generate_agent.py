@@ -84,11 +84,11 @@ def _script_output_violations(script: str) -> list[str]:
 
 
 class ScriptGenerateAgent:
-    """Writes a COMPLETE, self-contained Cypress step-definition file for one
-    screen's entire feature — every Given/When/Then in it, not a subset.
-    No shared step library, no REUSE-FIRST filtering: this screen's script
-    depends on nothing else, so it must implement everything the feature
-    actually uses."""
+    """Writes a complete Cypress step-definition file for one screen's feature.
+
+    The file implements every Given/When/Then itself. Login is intentionally
+    supplied once by Cypress support as ``cy.loginSession()``.
+    """
 
     def __init__(self):
        
@@ -129,7 +129,8 @@ class ScriptGenerateAgent:
         user_message = f"""
 FIRST: your file must begin with the QC team's header and template block from
 your instructions (#QC TEAM TEMPLATES), copied verbatim — the picklist, input,
-confirmation-message and Delete steps, `beforeEach` and `loginSession`. Those
+confirmation-message and Delete steps, plus the `beforeEach` that calls the
+shared `cy.loginSession()` command. Those
 steps are already implemented by it; do not write them again. Then write only
 the screen-specific steps this feature needs beyond them (navigation, button
 clicks such as "I click the save button", and so on).
@@ -174,9 +175,9 @@ Repair the JavaScript below. Return only complete raw JavaScript.
 CRITICAL REPAIR RULES — read before changing anything:
 1. Fix ONLY the listed violations below. Do not rewrite, remove, or restructure
    any part of the script that is not directly causing a listed violation.
-2. The QC team template block at the top of the script (the import, the creds
-   line, the picklist / input / confirmation-message / Delete steps,
-   `beforeEach` and `loginSession`) must stay EXACTLY as it is, character for
+2. The QC team template block at the top of the script (the import, the
+   picklist / input / confirmation-message / Delete steps, and the
+   `beforeEach` calling `cy.loginSession()`) must stay EXACTLY as it is, character for
    character, and must appear only once. If any part of it is missing or was
    changed, restore it verbatim from your instructions. If a resolvedControls
    object exists in the script, keep it exactly as it is too.
@@ -231,8 +232,9 @@ the defects listed below.
 CRITICAL REPAIR RULES - read before changing anything:
 1. Fix ONLY the listed defects. Do not rewrite, remove or restructure anything
    that is not directly causing one.
-2. The QC team template block (the import, the creds line, the picklist / input /
-   confirmation-message / Delete steps, `beforeEach` and `loginSession`) must stay
+2. The QC team template block (the import, the picklist / input /
+   confirmation-message / Delete steps, and the `beforeEach` calling
+   `cy.loginSession()`) must stay
    EXACTLY as it is, character for character, and appear only once.
 3. Keep every existing step definition. Only change or remove one if a defect names it.
 4. For an undefined step: add ONE definition whose expression matches the feature
