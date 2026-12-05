@@ -1,5 +1,8 @@
 python-dotenv
-agent-framework==1.12.1
+# The project imports Agent/workflow primitives and agent_framework.openai only.
+# Do not use the meta package: it installs every optional provider (including Claude).
+agent-framework-core==1.12.1
+agent-framework-openai==1.11.0
 fastapi
 uvicorn[standard]
 python-multipart==0.0.20
