@@ -51,7 +51,7 @@ def _int_env(name: str, default: int) -> int:
 # Limits (all can be changed in .env, nothing needs to be set for the defaults)
 # --------------------------------------------------------------------------
 # A single Cypress run that takes longer than this is stopped (its browser too). 0 = no limit.
-CYPRESS_RUN_TIMEOUT_SECONDS = max(0, _int_env("CYPRESS_RUN_TIMEOUT_MINUTES", 60)) * 60
+CYPRESS_RUN_TIMEOUT_SECONDS = max(0, _int_env("CYPRESS_RUN_TIMEOUT_MINUTES", 240)) * 60
 # How many Cypress processes may run at the same moment (test runs AND the data-cy scan share this).
 MAX_CONCURRENT_CYPRESS = max(1, _int_env("MAX_CONCURRENT_CYPRESS", _int_env("MAX_CONCURRENT_RUNS", 1)))
 # If Cypress itself has exited but something it started still keeps the output open, clean it up after this.
