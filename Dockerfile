@@ -1,4 +1,5 @@
-FROM cypress/base:22.15.0
+# Firefox 139.0.1 image includes geckodriver, required by Cypress 13.17.
+FROM cypress/browsers:node-22.16.0-chrome-137.0.7151.68-1-ff-139.0.1-edge-137.0.3296.62-1
 
 USER root
 
