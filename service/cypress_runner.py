@@ -337,7 +337,7 @@ async def run_cypress(session: dict, feature_content: str, script_content: str, 
         loop = asyncio.get_running_loop()
         aq = _LoopQueue(loop)
         started_at = datetime.utcnow().isoformat() + 'Z'
-        cmd = [_NPX, 'cypress', 'run', '--browser', 'firefox', '--spec', spec_path] + _build_env_overrides(test_env)
+        cmd = [_NPX, 'cypress', 'run', '--spec', spec_path] + _build_env_overrides(test_env)
         # Ask Cypress/Node not to emit ANSI color codes at all - belt-and-braces
         # with the _ANSI_RE stripping in _stream_process above, since which
         # environment variable(s) an underlying tool actually respects can vary.

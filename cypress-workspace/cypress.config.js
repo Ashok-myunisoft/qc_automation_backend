@@ -65,7 +65,6 @@ function buildFallbackConn(config) {
 
 module.exports = defineConfig({
   projectId: "g2qvxj",
-  defaultBrowser: "firefox",
 
   e2e: {
     async setupNodeEvents(on, config) {
