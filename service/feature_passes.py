@@ -8,7 +8,7 @@ import os
 import re
 from typing import Awaitable, Callable
 
-from service import chunk_analysis, coverage_loop, extended_steps, pass_planner, run_metrics, screen_spec, value_gen
+from service import chunk_analysis, coverage_loop, extended_steps, pass_planner, screen_spec, value_gen
 
 logger = logging.getLogger(__name__)
 
@@ -211,8 +211,7 @@ def update_row_counts(text: str) -> dict[str, int]:
 
 
 async def run(agent, project_context: dict, project_analysis: dict, spec: dict, business_context: dict | None,
-              user_request: str, log: Callable[[str], Awaitable[None]], metrics: run_metrics.ScreenRun | None = None,
-              requirements: str = ""):
+              user_request: str, log: Callable[[str], Awaitable[None]], requirements: str = ""):
     """Returns (feature_text, info). Raises on total failure so the caller can fall back to the old path."""
     facts = pass_planner.build_facts(spec, project_analysis)
     passes = pass_planner.plan_passes(facts)
@@ -246,12 +245,9 @@ async def run(agent, project_context: dict, project_analysis: dict, spec: dict, 
                 await log(f"pass '{p.id}' failed ({e}) - continuing with the other passes")
                 text = ""
             counter["n"] += 1
-            c = run_metrics.counts(text)
             label = f"[{p.extra['label']}]" if p.extra.get("label") else ""
-            logger.info("pass %d/%d '%s%s': %d outline(s), %d row(s)", counter["n"], total, p.id, label, c["outlines"], c["rows"])
-            await log(f"pass {counter['n']}/{total} '{p.id}{label}': {c['outlines']} outline(s), {c['rows']} row(s)")
-            if metrics:
-                metrics.llm()
+            logger.info("pass %d/%d '%s%s' completed", counter["n"], total, p.id, label)
+            await log(f"pass {counter['n']}/{total} '{p.id}{label}' completed")
             done[idx] = text
             return text
 
@@ -310,8 +306,6 @@ async def run(agent, project_context: dict, project_analysis: dict, spec: dict, 
     merged = merge_passes(ordered)
     info = {"facts": facts, "passes": [p.id for p in passes], "ledger": ledger, "prefix": prefix,
             "update_pool_text": update_pool_text}
-    if metrics:
-        metrics.stage("passes_merged", merged)
     return merged, info
 
 

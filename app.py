@@ -45,7 +45,7 @@ from service import expected_results
 from service import feature_quality  # deterministic feature clean-up
 from service import chunk_analysis
 from service import screen_spec, value_gen  # screen spec (formjson + backend digest)
-from service import screen_facts, feature_passes, coverage_loop, extended_steps, run_metrics  # topic passes, coverage loop, extended steps
+from service import screen_facts, feature_passes, coverage_loop, extended_steps  # topic passes, coverage loop, extended steps
 from service import feature_fixer, template_steps  # code-only feature repair + fixed extended step definitions
 from service import history_store, tracking_export, teams_notify, scenario_counts
 from service import request_intent, append_editor, repo_catalog  # request classifier, optimised append editor, live module/screen list
@@ -1405,7 +1405,7 @@ def _merge_step_findings(validation: dict | None, findings, repaired_parts: list
 
 
 async def _add_extended_steps(ws: WebSocket, tag: str, test_cases: str, base_script: str, project_context: dict,
-                              project_analysis: dict, metrics=None) -> str:
+                              project_analysis: dict) -> str:
     """Definitions for the steps the code-built script lacks (screens with a formjson spec).
     1) the fixed, code-written definitions (service/template_steps.py) are added first - no AI involved;
     2) only what is still undefined goes to the agent, in small batches of 4 sentences, and every accepted
@@ -1453,8 +1453,6 @@ async def _add_extended_steps(ws: WebSocket, tag: str, test_cases: str, base_scr
             for attempt in (1, 2):
                 block = await script_generate_agent.generate_extended_steps(
                     batch, script, source_files, behavior, previous_error=error)
-                if metrics:
-                    metrics.llm()
                 assembled, problems = await asyncio.to_thread(extended_steps.assemble, script, block, batch)
                 if assembled:
                     script = assembled
@@ -1500,7 +1498,6 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
     _requirements = _plan.requirements_text()
     if deepen:   # Refine box -> "not satisfied / generate again": one extra hard-requirements block (see service/refine_engine.py)
         _requirements = (_requirements + "\n\n" if _requirements else "") + deepen
-    _metrics = run_metrics.ScreenRun(screen_name, module)  # Phase 0: scenario counts per stage, one JSON line per run
     # Detect MM module screens — these 5 modules share one component file.
     # Skip ArchitectureAgent folder lookup and fetch the 4 fixed files directly.
     is_mm_screen = is_mm_module(module)
@@ -1604,7 +1601,6 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
         if _bypass:
             try:
                 project_analysis = screen_facts.build_analysis_from_spec(screen_spec_data, project_context, module, screen_name)
-                _metrics.note("analysis", "code-built")
                 await send_log(ws, f"{tag}analysis agent skipped ({_bypass_why}) - built the analysis from the screen spec.", "secondary")
             except Exception as _fe:
                 logger.exception("%scode-built analysis failed - using the analysis agent", tag)
@@ -1613,8 +1609,6 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
         else:
             logger.info("%sanalysis agent path (%s)", tag, _bypass_why)
         if project_analysis is None:
-            _metrics.note("analysis", "agent")
-            _metrics.llm()
             await send_log(ws, f"{tag}running project analysis agent...", "secondary")
             project_analysis = await project_analysis_agent.analyze(
                 project_context=project_context, user_request=user_request,
@@ -1694,15 +1688,13 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                     await send_log(ws, f"{_t}{text}", "secondary")
                 test_cases, _pass_info = await feature_passes.run(
                     test_case_agent, project_context, project_analysis, project_analysis["screen_spec"],
-                    business_context, user_request, _plog, _metrics, requirements=_requirements)
-                _metrics.note("feature", "passes")
+                    business_context, user_request, _plog, requirements=_requirements)
                 async def _gap(gaps, current, _i=_pass_info):
                     return await feature_passes.gap_fill(test_case_agent, _i["prefix"], _i["facts"], _i["ledger"], gaps, current,
                                                          _i.get("update_pool_text", ""))
                 test_cases, _cov_report = await coverage_loop.run_loop(
                     _pass_info["facts"], test_cases, _gap,
                     lambda cur, new: chunk_analysis.merge_test_case_chunks(cur, [new]) if new.strip() else cur, _plog)
-                _metrics.stage("coverage_loop", test_cases)
             except WebSocketDisconnect:
                 raise
             except Exception as _pe:
@@ -1718,12 +1710,10 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             _why = _passes_why if not _use_passes else "the topic passes failed"
             logger.info("%susing the single-call/chunked generation (%s)", tag, _why)
             await send_log(ws, f"{tag}using the normal single-call test case generation ({_why}).", "muted")
-            _metrics.note("feature", "single-call/chunked")
             test_cases = await _run_test_cases_with_chunking(
                 project_analysis=project_analysis, user_request=user_request,
                 business_context=business_context, tag=tag, ws=ws, extended=_extended, requirements=_requirements,
             )
-            _metrics.stage("agent_output", test_cases)
 
         # screenspec: how many of the page's fields the scenarios really use (one repair pass when a field is unused).
         # Runs before the verification below, so any repaired rows are verified too.
@@ -1757,7 +1747,6 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
         # rows that cannot be verified are removed (see service/expected_results.py).
         try:
             test_cases, _er_report = expected_results.verify_feature(test_cases, project_analysis, screen_name)
-            _metrics.stage("verify_feature", test_cases)
             for _c, _e in _er_report["dropped"]:
                 logger.warning("%sdropped row (unverified expected message): condition=%r expected=%r", tag, _c, _e)
             if _er_report["dropped"]:
@@ -1786,7 +1775,6 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                     test_cases, lambda _t: feature_quality.refine_feature(_t, project_analysis, _fq_controls))
             else:
                 test_cases, _fq_report = feature_quality.refine_feature(test_cases, project_analysis, _fq_controls)
-            _metrics.stage("refine_feature", test_cases)
             for _fq_note in _fq_report["notes"]:
                 await send_log(ws, f"{tag}{_fq_note}.", "secondary")
         except WebSocketDisconnect:
@@ -1804,7 +1792,6 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                     or _screen_behavior.extract_behavior(project_context.get("source_files") or [])
                 test_cases, _ff_report = feature_fixer.fix_feature(
                     test_cases, project_analysis, _ff_behavior, script_builder.controls_from_analysis(project_analysis))
-                _metrics.stage("feature_fixer", test_cases)
                 for _ff_note in _ff_report["notes"][:25]:
                     await send_log(ws, f"{tag}{_ff_note}.", "secondary")
                 if len(_ff_report["notes"]) > 25:
@@ -1829,7 +1816,7 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             script_locked = True
             if _extended:
                 generated_script = await _add_extended_steps(
-                    ws, tag, test_cases, generated_script, project_context, project_analysis, _metrics)
+                    ws, tag, test_cases, generated_script, project_context, project_analysis)
             kinds: dict[str, int] = {}
             for info in controls.values():
                 kinds[info["kind"]] = kinds.get(info["kind"], 0) + 1
@@ -1871,9 +1858,6 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             test_cases=test_cases, generated_script=generated_script,
         )
         validation_result = _merge_step_findings(validation_result, step_findings, step_repaired)
-        _metrics.stage("final", test_cases)
-        _metrics.write()
-        await send_log(ws, f"{tag}{_metrics.summary()}.", "muted")
     except WebSocketDisconnect:
         logger.warning("%sclient disconnected during generation - stopping", tag)
         raise

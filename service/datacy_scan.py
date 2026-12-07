@@ -299,10 +299,18 @@ function rankMenu(items, screen, labels) {
 }
 // <rank-end>
 
-function clickNode(el) {
+function nodeClickTarget(el) {
   const $el = Cypress.$(el);
   const $item = $el.children(".menu-item");
-  cy.wrap($item.length ? $item.first() : $el.first()).scrollIntoView().should('be.visible').click({ force: true });
+  return $item.length ? $item.first() : $el.first();
+}
+
+function nodeIsVisible(el) {
+  return nodeClickTarget(el).is(":visible");
+}
+
+function clickNode(el) {
+  cy.wrap(nodeClickTarget(el)).scrollIntoView().should('be.visible').click({ force: true });
   dismissPopups({ quietMs: 800 });   // a popup here would hide the menu / the form that is read next
 }
 
@@ -311,8 +319,18 @@ function findAndOpen(screen, hints, st) {
   const hintKeys = hints.map(squash);
   cy.get("body").then(($body) => {
     const nodes = navNodes($body[0].ownerDocument);
-    const hits = [];
-    nodes.forEach((n, i) => { if (n.kind === "MenuData" && squash(n.name) === want) hits.push(i); });
+    // Hidden child entries remain in the DOM.  Never click one directly: first
+    // open its visible parent folder, then find it again on the next pass.
+    const allHits = [];
+    nodes.forEach((n, i) => {
+      if (n.kind === "MenuData" && squash(n.name) === want) allHits.push(i);
+    });
+    const hits = allHits.filter((i) => nodeIsVisible(nodes[i].el));
+    const hiddenTargetFolders = new Set(
+      allHits
+        .filter((i) => !nodeIsVisible(nodes[i].el))
+        .flatMap((i) => pathTo(nodes, i).slice(0, -1).map(squash))
+    );
     if (hits.length > 0) {
       const best = hits.find((i) => hintKeys.every((h) => pathTo(nodes, i).map(squash).includes(h)));
       const idx = best === undefined ? hits[0] : best;
@@ -324,7 +342,7 @@ function findAndOpen(screen, hints, st) {
     }
     const folders = nodes
       .map((n, i) => ({ n: n, key: pathTo(nodes, i).join("/") }))
-      .filter((f) => f.n.kind === "MenuFolder" && !st.clicked.has(f.key));
+      .filter((f) => f.n.kind === "MenuFolder" && nodeIsVisible(f.n.el) && !st.clicked.has(f.key));
     if (folders.length === 0 && st.idle < 4) {
       // nothing left to open right now - the menu may still be loading, look again
       st.idle += 1;
@@ -335,7 +353,11 @@ function findAndOpen(screen, hints, st) {
     if (folders.length === 0 || st.attempt >= 150) {
       // every folder is open and still no menu item has exactly this name: take the most similar one
       const items = [];
-      nodes.forEach((n, i) => { if (n.kind === "MenuData") items.push({ idx: i, name: n.name, text: (n.el.innerText || "").trim() }); });
+      nodes.forEach((n, i) => {
+        if (n.kind === "MenuData" && nodeIsVisible(n.el)) {
+          items.push({ idx: i, name: n.name, text: (n.el.innerText || "").trim() });
+        }
+      });
       const ranked = rankMenu(items, screen, Cypress.env("SCAN_LABELS") || []);
       const pick = parseInt(Cypress.env("SCAN_PICK") || 0, 10) || 0;
       if (ranked.length > pick) {
@@ -358,7 +380,8 @@ function findAndOpen(screen, hints, st) {
     st.attempt += 1;
     // folders named in the guessed path first, then the deepest (newly opened) ones
     folders.sort((a, b) =>
-      ((hintKeys.includes(squash(b.n.name)) ? 1 : 0) - (hintKeys.includes(squash(a.n.name)) ? 1 : 0))
+      ((hiddenTargetFolders.has(squash(b.n.name)) ? 2 : hintKeys.includes(squash(b.n.name)) ? 1 : 0)
+        - (hiddenTargetFolders.has(squash(a.n.name)) ? 2 : hintKeys.includes(squash(a.n.name)) ? 1 : 0))
       || (b.n.depth - a.n.depth));
     st.clicked.add(folders[0].key);
     clickNode(folders[0].n.el);

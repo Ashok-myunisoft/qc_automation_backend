@@ -2,7 +2,6 @@ import json
 import logging
 import re
 import os
-import time
 from pathlib import Path
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatClient
@@ -275,7 +274,6 @@ Script to repair:
     ) -> str:
         """Writes ONLY the new step definitions for `missing_steps`. The code keeps the template,
         login, CONTROLS, ACTIONS and base steps; the caller guards the returned block (service/extended_steps.py)."""
-        from service import run_metrics
         if getattr(self, "_ext_agent", None) is None:
             self._ext_agent = Agent(
                 name="ExtendedStepsAgent", client=self.client,
@@ -311,7 +309,5 @@ REFERENCE DEFINITIONS (style only; the BEHAVIOR values belong to another screen 
 SCREEN SOURCE:
 {chr(10).join(files)}
 """
-        t0 = time.time()
         response = await self._ext_agent.run(message)
-        run_metrics.log_llm_call("ScriptGenerateAgent.generate_extended_steps", os.getenv("AI_MODEL", ""), response, t0)
         return _strip_outer_javascript_fence(response.text or "")

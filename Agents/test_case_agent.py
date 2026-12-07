@@ -2,7 +2,6 @@ import json
 import logging
 import os
 import re
-import time
 from pathlib import Path
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatClient
@@ -11,7 +10,6 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from service import screen_spec as _screen_spec, value_gen as _value_gen  # screen spec
-from service import run_metrics as _run_metrics  # Phase 0 instrumentation
 
 logger = logging.getLogger(__name__)
 
@@ -83,9 +81,7 @@ Choose each field's step sentence (picklist / input / combobox / date / radio / 
 textarea) from the suffix of that field's verified data-cy.{spec_block}{_ext_vocab}
 """
 
-        _t0 = time.time()
         response = await self.agent.run(user_message)
-        _run_metrics.log_llm_call("TestCaseAgent.generate_test_cases", os.getenv("AI_MODEL", ""), response, _t0)
         return response.text
 
     async def generate_pass(self, prefix: str, tail: str) -> str:
@@ -96,9 +92,7 @@ textarea) from the suffix of that field's verified data-cy.{spec_block}{_ext_voc
                 name="FeaturePassAgent", client=self.client,
                 instructions=Path("prompts/feature_pass_prompt.txt").read_text(encoding="utf-8"),
             )
-        _t0 = time.time()
         response = await self._pass_agent.run(prefix + "\n\n" + tail)
-        _run_metrics.log_llm_call("TestCaseAgent.generate_pass", os.getenv("AI_MODEL", ""), response, _t0)
         text = (response.text or "").strip()
         if text.startswith("```"):
             text = re.sub(r"^```[a-zA-Z]*[ \t]*\r?\n", "", text)
@@ -143,9 +137,7 @@ Defects found:
 Feature file to repair:
 {test_cases}
 """
-        _t0 = time.time()
         response = await self.agent.run(user_message)
-        _run_metrics.log_llm_call("TestCaseAgent.repair_test_cases", os.getenv("AI_MODEL", ""), response, _t0)
         text = response.text.strip()
         if text.startswith("```"):  # tolerate a stray Markdown fence
             text = re.sub(r"^```[a-zA-Z]*[ \t]*\r?\n", "", text)

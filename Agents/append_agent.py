@@ -2,7 +2,6 @@ import json
 import logging
 import os
 import re
-import time
 from pathlib import Path
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatClient
@@ -99,13 +98,7 @@ MESSAGES ALREADY USED AS ExpectedResult (copy one verbatim when it fits; never i
 ONE EXISTING SCENARIO, ONLY AS A STYLE REFERENCE (do not copy its data or title):
 {context.get("example") or "(none)"}
 """
-        t0 = time.time()
         response = await self.agent.run(message)
-        try:
-            from service import run_metrics
-            run_metrics.log_llm_call("AppendAgent.describe_scenario", os.getenv("AI_MODEL", ""), response, t0)
-        except Exception:  # noqa: BLE001
-            pass
         return _strip_fence(response.text)
 
     async def classify_text(self, prompt: str) -> str:
@@ -145,13 +138,7 @@ MESSAGES ALREADY USED AS ExpectedResult:
 TITLES OF EVERY SCENARIO IN THE FILE (use these exact titles for replace / delete):
 {titles}
 """
-        t0 = time.time()
         response = await self.editor.run(message)
-        try:
-            from service import run_metrics
-            run_metrics.log_llm_call("AppendAgent.edit_feature", os.getenv("AI_MODEL", ""), response, t0)
-        except Exception:  # noqa: BLE001
-            pass
         return _strip_fence(response.text)
 
     async def edit_script(self, instruction: str, context: dict, previous_error: str = "") -> str:
@@ -168,13 +155,7 @@ THE SCRIPT ({context.get("note")}):
 STEP SENTENCES USED IN THE FEATURE (the script must keep defining every one of them):
 {steps}
 """
-        t0 = time.time()
         response = await self.script_editor.run(message)
-        try:
-            from service import run_metrics
-            run_metrics.log_llm_call("AppendAgent.edit_script", os.getenv("AI_MODEL", ""), response, t0)
-        except Exception:  # noqa: BLE001
-            pass
         return _strip_fence(response.text)
 
     async def answer_question(self, question: str, overview: str, feature_text: str = "", script_text: str = "",
