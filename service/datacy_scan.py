@@ -300,9 +300,9 @@ function rankMenu(items, screen, labels) {
 // <rank-end>
 
 function nodeClickTarget(el) {
-  const $el = Cypress.$(el);
-  const $item = $el.children(".menu-item");
-  return $item.length ? $item.first() : $el.first();
+  // The data-cy container owns the navigation handler. An inner .menu-item can
+  // disappear/re-render as the sidebar scrolls, even while its entry is open.
+  return Cypress.$(el).first();
 }
 
 function nodeIsVisible(el) {
@@ -310,7 +310,14 @@ function nodeIsVisible(el) {
 }
 
 function clickNode(el) {
-  cy.wrap(nodeClickTarget(el)).scrollIntoView().should('be.visible').click({ force: true });
+  const name = el.getAttribute("data-cy") || "unknown menu node";
+  // Re-query at click time: expanding a folder re-renders the menu and a
+  // cy.wrap(oldElement) subject becomes detached/hidden before Cypress acts.
+  cy.get('[data-cy*="-Menu"]', { timeout: 20000 })
+    .filter((_, item) => item.getAttribute("data-cy") === name)
+    .filter(":visible")
+    .first()
+    .click({ force: true, scrollBehavior: false });
   dismissPopups({ quietMs: 800 });   // a popup here would hide the menu / the form that is read next
 }
 
@@ -417,6 +424,21 @@ Then("I open the entry form if needed", () => {
     if (sel) {
       cy.get(sel).filter(':visible').first().click({ force: true });
       cy.wait(2500);
+      return;
+    }
+    // Some screens name their New button after the screen (e.g. SkillForm),
+    // rather than AddNewForm. Only auto-click an unambiguous, visible action.
+    const $newActions = $body.find('[data-cy]').filter(':visible').filter((_, el) => {
+      const label = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const dc = el.getAttribute('data-cy') || '';
+      return /^(?:\+\s*)?(?:new|add|create)\b/i.test(label)
+        && (el.matches('button') || el.getAttribute('role') === 'button' || /(?:Form|Button|Btn)$/i.test(dc));
+    });
+    if ($newActions.length === 1) {
+      cy.wrap($newActions.first()).click({ force: true, scrollBehavior: false });
+      cy.wait(2500);
+    } else if ($newActions.length > 1) {
+      Cypress.log({ name: 'scan', message: `entry form not opened: ${$newActions.length} matching New/Add/Create actions` });
     }
   });
 })
@@ -545,7 +567,8 @@ def _execute(cmd: list[str], cwd: Path, timeout: int, env: dict) -> tuple[int | 
         return None, out or "", True
 
 
-def _failure_reason(output: str, password: str, timed_out: bool, timeout: int) -> str:
+def _failure_reason(output: str, password: str, timed_out: bool, timeout: int,
+                    exit_code: int | None = None) -> str:
     if timed_out:
         return f"timed out after {timeout}s"
     lines = [_ANSI_RE.sub("", ln).strip() for ln in (output or "").splitlines()]
@@ -554,14 +577,30 @@ def _failure_reason(output: str, password: str, timed_out: bool, timeout: int) -
             detail = [x.lstrip("> ").strip() for x in lines[i + 1:i + 8] if x.strip()][:1]
             text = "the app threw an error: " + " | ".join(detail) if detail else "the app threw an error"
             return (text.replace(password, "***") if password else text)[:300]
-    picks = [
-        ln for ln in lines
-        if ln and any(k in ln for k in ("Timed out", "AssertionError", "CypressError", "Error:", "no spec files"))
-    ]
-    text = " | ".join(picks[:3]) if picks else "no data-cy file was produced"
+    picks = []
+    for i, ln in enumerate(lines):
+        if not ln or not any(k in ln for k in ("Timed out", "AssertionError", "CypressError", "Error:", "no spec files")):
+            continue
+        # A standalone `Error:` is only a heading. Include its following
+        # detail instead of reporting that unhelpful heading by itself.
+        if re.fullmatch(r"Error:\s*", ln, re.I):
+            detail = next((item for item in lines[i + 1:i + 5] if item), "")
+            if detail:
+                picks.append(f"Error: {detail}")
+            continue
+        picks.append(ln)
+    if picks:
+        text = " | ".join(picks[:3])
+    else:
+        # Cypress sometimes exits before its reporter writes a recognised error
+        # line. Keep a short, scrubbed tail so dashboard logs show the cause.
+        tail = [ln for ln in lines if ln][-4:]
+        text = " | ".join(tail) if tail else "no data-cy file was produced"
+    if exit_code is not None:
+        text = f"Cypress exited with code {exit_code}: {text}"
     if password:
         text = text.replace(password, "***")
-    return text[:300]
+    return text[:1200]
 
 
 def _open_form_selectors(project_analysis: dict) -> list[str]:
@@ -634,8 +673,6 @@ def _run_scan_locked(module: str, screen: str, nav: list[str], is_mm: bool = Fal
             "SCAN_OPEN_SELECTORS": open_cy or [],
             "SCAN_LABELS": labels or [],       # the screen's title(s), to find a similarly named menu item
             "SCAN_PICK": int(pick or 0),       # 0 = most similar menu item, 1 = the next one, ...
-            # Point the cucumber preprocessor at this scan's own step file only.
-            "stepDefinitions": [f"{rel_dir}/*.js"],
         }
         cmd = [
             _NPX, "cypress", "run",
@@ -645,6 +682,10 @@ def _run_scan_locked(module: str, screen: str, nav: list[str], is_mm: bool = Fal
             "--env", json.dumps(env_payload),
         ]
         env = {**os.environ, "FORCE_COLOR": "0", "NO_COLOR": "1"}
+        # Electron must start as a browser. Development shells can inherit this
+        # VS Code/Codex variable, which makes Cypress' Electron exit before the
+        # scan writes its result file.
+        env.pop("ELECTRON_RUN_AS_NODE", None)
         logger.info("data-cy scan: starting %s for %s / %s (path=%s, mm=%s)", scan_id, module, screen, nav, is_mm)
         try:
             code, output, timed_out = _execute(cmd, _WORKSPACE, timeout, env)
@@ -665,7 +706,7 @@ def _run_scan_locked(module: str, screen: str, nav: list[str], is_mm: bool = Fal
                 "url": data.get("url"), "elements": elements,
                 "found_navigation": data.get("navigation") or {},
             }, ""
-        return None, _failure_reason(output, password, timed_out, timeout)
+        return None, _failure_reason(output, password, timed_out, timeout, code)
     except Exception as e:  # never let a scan problem reach Generate
         logger.exception("data-cy scan crashed")
         return None, f"scan crashed ({e})"

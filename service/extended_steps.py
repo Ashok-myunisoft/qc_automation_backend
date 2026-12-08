@@ -24,6 +24,7 @@ I click the Close button
 I open the existing record "<Record>" using the "<Field>" field
 I request to delete the record "<Record>" using the "<Field>" field
 I request to delete the open record
+I should see the delete prompt
 I should see the delete prompt "<Text>"
 I confirm the delete / I cancel the delete
 I should still see the record "<Record>" using the "<Field>" field
@@ -62,7 +63,9 @@ _Q = r'"[^"]*"'
 _VOCAB_PATTERNS = [re.compile(p) for p in (
     r'I navigate through the following path ' + _Q + r'(?: -> ' + _Q + r'){1,2}',
     r'I click the (?:Add New|save|Update|Edit|Delete|Reset|Close) button',
-    r'I (?:select|enter|set) ' + _Q + r' in the ' + _Q + r' (?:picklist|input|combobox|date|radio|checkbox|textarea|new record) field',
+    r'I select ' + _Q + r' in the ' + _Q + r' (?:picklist|combobox|radio) field',
+    r'I enter ' + _Q + r' in the ' + _Q + r' (?:input|date|textarea|new record) field',
+    r'I set ' + _Q + r' in the ' + _Q + r' checkbox field',
     r'I should see a confirmation message ".*"',
     r'I clear the ' + _Q + r' field',
     r'the form should (?:be open|still be open|be closed)',
@@ -72,6 +75,7 @@ _VOCAB_PATTERNS = [re.compile(p) for p in (
     r'I open the existing record ' + _Q + r' using the ' + _Q + r' field',
     r'I request to delete the record ' + _Q + r' using the ' + _Q + r' field',
     r'I request to delete the open record',
+    r'I should see the delete prompt',
     r'I should see the delete prompt ' + _Q,
     r'I (?:confirm|cancel) the delete',
     r'I should (?:still|no longer) see the record ' + _Q + r' using the ' + _Q + r' field',

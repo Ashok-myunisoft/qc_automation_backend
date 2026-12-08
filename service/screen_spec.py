@@ -39,6 +39,9 @@ _PROJECT_RE = re.compile(r"(?:^|/)projects/([^/]+)/")
 _GBVAR_RE = re.compile(
     r"""GBBaseFormGroup\s*\(\s*[^,()]+,\s*([^,()]+?)\s*,\s*[^,()]+,\s*['"]([^'"]+)['"]""")
 
+_LOCATOR_PATH_LIMIT = 1500
+_LOCATOR_SOURCE_LIMIT = 48_000
+
 
 def form_candidates(source_files: list[dict], primary_dir: str) -> tuple[list[str], str]:
     """Possible formjson names, best first, and the module.
@@ -121,11 +124,22 @@ def _locate_formjson(src, tree: list[str] | None, module: str, formname: str) ->
     return wanted if src.fetch_file(wanted) is not None else None
 
 
-def load_formjson(src, tree: list[str] | None, module: str, formname: str) -> tuple[str, list[dict]] | None:
-    path = _locate_formjson(src, tree, module, formname)
-    if not path:
+def _safe_repository_path(path: str, tree: list[str] | None) -> str | None:
+    """Return the exact tree path for a candidate, or None when it is unsafe/unavailable.
+
+    This boundary is important because an AI locator can only *suggest* a path;
+    it must never be able to make the backend fetch an arbitrary file.
+    """
+    candidate = str(path or "").strip().replace("\\", "/")
+    if not candidate or candidate.startswith("/") or ".." in candidate.split("/"):
         return None
-    text = src.fetch_file(path)
+    if not tree:
+        return candidate
+    index = {str(item).lower(): str(item) for item in tree}
+    return index.get(candidate.lower())
+
+
+def _parse_formjson(path: str, text: str | None) -> tuple[str, list[dict]] | None:
     if not text:
         return None
     try:
@@ -136,6 +150,72 @@ def load_formjson(src, tree: list[str] | None, module: str, formname: str) -> tu
     fields = data if isinstance(data, list) else (_ci(data, "ObjectFields") or [])
     fields = [f for f in fields if isinstance(f, dict) and _ci(f, "Name")]
     return (path, fields) if fields else None
+
+
+def load_formjson_at_path(src, tree: list[str] | None, path: str) -> tuple[str, list[dict]] | None:
+    """Load one validated repository path, including a path suggested by AI."""
+    real_path = _safe_repository_path(path, tree)
+    if not real_path:
+        return None
+    return _parse_formjson(real_path, src.fetch_file(real_path))
+
+
+def load_formjson(src, tree: list[str] | None, module: str, formname: str) -> tuple[str, list[dict]] | None:
+    path = _locate_formjson(src, tree, module, formname)
+    return load_formjson_at_path(src, tree, path) if path else None
+
+
+def formjson_locator_context(source_files: list[dict], primary_dir: str,
+                             source_tree: list[str] | None) -> dict | None:
+    """Small, auditable context for the AI moved-formjson fallback.
+
+    The full source tree may have tens of thousands of paths.  JSON paths,
+    form-like folders, the current module, and exact candidate names are kept
+    first; the result is bounded so this fallback stays cheap.
+    """
+    if not source_tree:
+        return None
+    names, module = form_candidates(source_files, primary_dir)
+    name_lows = {n.lower() for n in names}
+    module_low = module.lower()
+
+    def score(path: str) -> tuple[int, str]:
+        low = path.lower()
+        stem = low.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        value = 0
+        if low.endswith(".json"):
+            value += 10
+        if stem in name_lows:
+            value += 100
+        if "/formjson/" in low:
+            value += 30
+        if "form" in low:
+            value += 8
+        if module_low and f"/{module_low}/" in low:
+            value += 12
+        return (-value, low)
+
+    relevant = [str(p) for p in source_tree if str(p).lower().endswith(".json")]
+    relevant.sort(key=score)
+    paths = relevant[:_LOCATOR_PATH_LIMIT]
+    ts_files = [f for f in source_files or []
+                if str(f.get("path", "")).endswith(".ts") and not str(f.get("path", "")).startswith("[backend]")]
+    snippets, used = [], 0
+    for item in ts_files:
+        content = str(item.get("content") or "")
+        if not content or used >= _LOCATOR_SOURCE_LIMIT:
+            continue
+        remaining = _LOCATOR_SOURCE_LIMIT - used
+        snippets.append({"path": item.get("path", ""), "content": content[:remaining]})
+        used += min(len(content), remaining)
+    return {
+        "primary_dir": primary_dir,
+        "module": module,
+        "likely_form_names": names,
+        "relevant_typescript": snippets,
+        "repository_paths": paths,
+        "repository_paths_truncated": len(relevant) > len(paths),
+    }
 
 
 def _parse_field(raw: dict) -> dict:
@@ -687,15 +767,25 @@ def build_backend_digest(backend, entity_list: list[tuple[str, str]], fe_module:
 
 # --------------------------------------------------------------------------- 7. public builder
 def build_screen_spec(src, resolved_dir: str, source_files: list[dict], source_tree: list[str] | None,
-                      backend=None) -> dict | None:
-    """Returns the spec dict, or None when the screen has no formjson (the caller keeps today's path)."""
+                      backend=None, formjson_path: str | None = None) -> dict | None:
+    """Build a spec from deterministic lookup or one independently validated fallback path.
+
+    ``formjson_path`` is used only after FormJsonLocatorAgent suggested an
+    existing tree path. ``load_formjson_at_path`` still performs the actual
+    allow-list and JSON/field validation.
+    """
     names, module = form_candidates(source_files, resolved_dir)
     loaded, formname = None, ""
-    for name in names:
-        loaded = load_formjson(src, source_tree, module, name)
+    if formjson_path:
+        loaded = load_formjson_at_path(src, source_tree, formjson_path)
         if loaded:
-            formname = name
-            break
+            formname = loaded[0].rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    else:
+        for name in names:
+            loaded = load_formjson(src, source_tree, module, name)
+            if loaded:
+                formname = name
+                break
     if not loaded:
         return None
     path, raw_fields = loaded

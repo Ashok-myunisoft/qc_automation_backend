@@ -30,7 +30,8 @@
   },
   "cypress-cucumber-preprocessor": {
     "stepDefinitions": [
-      "cypress/_runs/**/*.js"
+      "cypress/_runs/**/*.js",
+      "cypress/_scan/**/*.js"
     ]
   },
   "dependencies": {

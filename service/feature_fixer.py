@@ -404,6 +404,22 @@ def _normalize_text(text: str):
     m = re.match(r'^I should see "([^"]*)" in the "([^"]*)" field$', t)
     if m:
         return f'the "{m.group(2)}" field should show "{m.group(1)}"'
+    # The base template deliberately uses one verb for each control type.
+    # Agents sometimes phrase these equivalent actions conversationally; map
+    # them before vocabulary validation instead of asking the extended-step
+    # agent to create a duplicate definition.
+    m = re.match(r'^I enter "([^"]*)" in the "([^"]*)" (combobox|picklist|radio) field$', t, re.I)
+    if m:
+        return f'I select "{m.group(1)}" in the "{m.group(2)}" {m.group(3).lower()} field'
+    m = re.match(r'^the "([^"]*)" checkbox field should (?:be set to|show) "([^"]*)"$', t, re.I)
+    if m:
+        return f'the "{m.group(1)}" field should show "{m.group(2)}"'
+    m = re.match(r'^the "([^"]*)" is set to "([^"]*)"$', t, re.I)
+    if m:
+        return f'the "{m.group(1)}" field should show "{m.group(2)}"'
+    m = re.match(r'^I should see the list row "([^"]*)" should show "([^"]*)"$', t, re.I)
+    if m:
+        return f'the list row "{m.group(1)}" should show "{m.group(2)}"'
     m = re.match(r'^the "([^"]*)" action should be (visible|hidden)$', t)
     if m:
         return f'the "{m.group(1)}" action should be "{m.group(2)}"'

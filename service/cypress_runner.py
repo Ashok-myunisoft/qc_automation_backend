@@ -342,6 +342,8 @@ async def run_cypress(session: dict, feature_content: str, script_content: str, 
         # with the _ANSI_RE stripping in _stream_process above, since which
         # environment variable(s) an underlying tool actually respects can vary.
         proc_env = {**os.environ, 'FORCE_COLOR': '0', 'NO_COLOR': '1'}
+        # Do not let an IDE's Electron-as-Node setting reach Cypress' browser.
+        proc_env.pop('ELECTRON_RUN_AS_NODE', None)
         popen_kwargs = dict(cwd=str(_WORKSPACE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             encoding='utf-8', errors='replace', bufsize=1, env=proc_env)
         if os.name != 'nt':

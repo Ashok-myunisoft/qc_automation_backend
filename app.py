@@ -31,6 +31,7 @@ from service.architecture_resolver import (
 )
 from service.cypress_runner import run_cypress, CypressRunError, kill_process_tree
 from Agents.project_analyze_agent import ProjectAnalysisAgent
+from Agents.formjson_locator_agent import FormJsonLocatorAgent
 from Agents.shared_component_locator_agent import SharedComponentLocatorAgent
 from Agents.test_case_agent import TestCaseAgent
 from Agents.script_generate_agent import ScriptGenerateAgent
@@ -92,6 +93,7 @@ app.add_middleware(
 )
 
 project_analysis_agent = ProjectAnalysisAgent()
+formjson_locator_agent = FormJsonLocatorAgent()
 shared_component_locator_agent = SharedComponentLocatorAgent()
 test_case_agent        = TestCaseAgent()
 script_generate_agent  = ScriptGenerateAgent()
@@ -1530,13 +1532,35 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                     screen_spec.build_screen_spec, src, project_context.get("primary_dir") or resolved_source.dir,
                     project_context.get("source_files", []), source_tree, _spec_backend,
                 )
+                if not screen_spec_data:
+                    locator_context = screen_spec.formjson_locator_context(
+                        project_context.get("source_files", []),
+                        project_context.get("primary_dir") or resolved_source.dir,
+                        source_tree,
+                    )
+                    if locator_context:
+                        await send_log(ws, f"{tag}formjson was not found by the standard path - locating a moved formjson...", "secondary")
+                        candidate_path = await formjson_locator_agent.locate(locator_context)
+                        if candidate_path:
+                            screen_spec_data = await asyncio.to_thread(
+                                screen_spec.build_screen_spec, src,
+                                project_context.get("primary_dir") or resolved_source.dir,
+                                project_context.get("source_files", []), source_tree, _spec_backend,
+                                candidate_path,
+                            )
+                            if screen_spec_data:
+                                await send_log(ws, f"{tag}moved formjson verified at {screen_spec_data['formjson_path']}.", "success")
+                            else:
+                                await send_log(ws, f"{tag}formjson locator suggestion was invalid or not a formjson - using the normal analysis.", "muted")
+                        else:
+                            await send_log(ws, f"{tag}no valid moved formjson was identified - using the normal analysis.", "muted")
+                    else:
+                        await send_log(ws, f"{tag}no formjson found for this screen - using the normal analysis.", "muted")
                 if screen_spec_data:
                     screen_spec_data["screen_name"] = screen_name
                     screen_spec_backend_ok = bool(screen_spec_data.get("backend"))
                     project_context["screen_spec"] = screen_spec.compact(screen_spec_data)
                     await send_log(ws, f"{tag}{screen_spec.summary_line(screen_spec_data)}.", "secondary")
-                else:
-                    await send_log(ws, f"{tag}no formjson found for this screen - using the normal analysis.", "muted")
             except WebSocketDisconnect:
                 raise
             except Exception as _spec_err:

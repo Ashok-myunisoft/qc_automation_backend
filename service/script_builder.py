@@ -849,6 +849,17 @@ Then("I should see the delete prompt {string}", (value) => {
 const DIALOG_BUTTONS = 'div.alertbutton, [role="dialog"] button, [role="alertdialog"] button, mat-dialog-container button, .mat-mdc-dialog-container button, .cdk-overlay-pane button';
 const DIALOG_BOX = '.cdk-overlay-container, [role="dialog"], [role="alertdialog"], mat-dialog-container, .mat-mdc-dialog-container, [class*="dialog"], [class*="modal"], [class*="confirm"], [class*="alert"], [class*="popup"]';
 
+// Use this when the source tells us a delete prompt exists but does not expose
+// its exact text. The next confirmation/cancellation step still answers it.
+Then("I should see the delete prompt", () => {
+  cy.get('body', { timeout: 15000 }).should(($b) => {
+    const hasDialog = $b.find(DIALOG_BOX).filter(':visible').length > 0;
+    const hasChoice = dialogChoice($b, CONFIRM_LABELS).length > 0
+      || $b.find('div.alertbutton').filter(':visible').length > 0;
+    expect(hasDialog || hasChoice, 'a visible delete confirmation prompt').to.equal(true);
+  });
+});
+
 // The Yes / No (OK / Cancel) button of the open prompt. First the usual dialog buttons are
 // searched; when the prompt draws its buttons some other way (a div, a span), any visible
 // element inside a dialog-like box whose whole text is the label is used.
