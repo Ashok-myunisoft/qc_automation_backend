@@ -124,6 +124,14 @@ function tplFindEl($b, field) {
   const hit = tplDataCys(field).find((n) => $b.find('[data-cy="' + n + '"]').filter(':visible').length > 0);
   return hit ? $b.find('[data-cy="' + hit + '"]').filter(':visible').first() : Cypress.$();
 }
+function tplPickerSearch($b) {
+  return $b.find('input').filter(':visible').filter((_, el) => {
+    if (el.getAttribute('data-cy') === 'PicklistSearchBar') return true;
+    return !!el.closest('.cdk-overlay-pane, .ag-popup, [role="listbox"], [role="dialog"]')
+      && /search|filter/i.test([el.getAttribute('type'), el.getAttribute('placeholder'),
+        el.getAttribute('aria-label')].join(' '));
+  }).first();
+}
 function tplValueOf($el) {
   if (!$el || !$el.length) return '';
   const $i = $el.is('input, textarea') ? $el : $el.find('input, textarea').filter(':visible').first();
@@ -178,7 +186,11 @@ Then("I enter {string} in the {string} new record field", (value, field) => {
     }
     // a key picklist of a NEW record: open it and type the new value in its search bar
     cy.wrap($el).click({ force: true });
-    cy.get("[data-cy='PicklistSearchBar']").should('be.visible').click().clear().type(value);
+    cy.get('body', { timeout: 15000 }).should(($b2) => {
+      expect(tplPickerSearch($b2).length, 'a visible picker search input for ' + field).to.be.greaterThan(0);
+    }).then(($b2) => {
+      cy.wrap(tplPickerSearch($b2)).click({ force: true }).clear({ force: true }).type(value, { force: true });
+    });
     cy.wait(1500);
     cy.get('body').then(($b2) => {
       const $new = $b2.find('[data-cy*="AddNew"], .addnew, [class*="add-new"]').filter(':visible').first();

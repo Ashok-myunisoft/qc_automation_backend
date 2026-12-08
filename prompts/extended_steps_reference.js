@@ -49,7 +49,16 @@ Then("I enter {string} in the {string} new record field", (value, field) => {
       return;
     }
     cy.wrap($el).click({ force: true });
-    cy.get("[data-cy='PicklistSearchBar']").should('be.visible').click().clear().type(value);
+    const search = ($body) => $body.find('input').filter(':visible').filter((_, el) =>
+      el.getAttribute('data-cy') === 'PicklistSearchBar' ||
+      (!!el.closest('.cdk-overlay-pane, .ag-popup, [role="listbox"], [role="dialog"]') &&
+        /search|filter/i.test([el.getAttribute('type'), el.getAttribute('placeholder'),
+          el.getAttribute('aria-label')].join(' ')))).first();
+    cy.get('body', { timeout: 15000 }).should(($b2) => {
+      expect(search($b2).length, 'a visible picker search input').to.be.greaterThan(0);
+    }).then(($b2) => {
+      cy.wrap(search($b2)).click({ force: true }).clear({ force: true }).type(value, { force: true });
+    });
     cy.wait(1500);
     cy.get('body').then(($b2) => {
       const $new = $b2.find('[data-cy*="AddNew"], .addnew, [class*="add-new"]').filter(':visible').first();

@@ -33,11 +33,83 @@ order, copied CHARACTER FOR CHARACTER (same quotes, same backticks, same
 import { Given, When, Then } from "@badeball/cypress-cucumber-preprocessor";
 
 Then("I select {string} in the {string} picklist field", (value, field) => {
-  cy.get(`[data-cy="${field}-PickListDrop"]`).click({ force: true });
-  cy.wait(500);
-  cy.get("[data-cy='PicklistSearchBar']").click().clear().type(value);
-  cy.wait(2000);
-  cy.get('.ag-row-even > .ag-column-first').click({ force: true });
+  const wanted = String(value || '').trim();
+  if (!wanted) {
+    return; // nothing to select - the field stays empty
+  }
+  const placeholder = /^PLACEHOLDER_/i.test(wanted);
+  const known = typeof CONTROLS === 'object' && CONTROLS ? CONTROLS[field] : null;
+  const mainCy = known && known.kind === 'picklist' ? known.dataCy : `${field}-PickList`;
+  const main = `[data-cy="${mainCy}"]`;
+  const arrow = `[data-cy="${field}-PickListDrop"]`;
+  const optionSelector = '.ag-row, [role="option"], mat-option, .mat-mdc-option';
+  const preexistingRows = new Set();
+  const visibleOptions = ($body) => {
+    const $popups = $body.find('.cdk-overlay-pane, .ag-popup, [role="listbox"], [role="dialog"]')
+      .filter(':visible').filter((_, el) => Cypress.$(el).find(optionSelector).length);
+    if ($popups.length) return $popups.last().find(optionSelector).filter(':visible');
+    const $choices = $body.find('[role="option"], mat-option, .mat-mdc-option').filter(':visible');
+    if ($choices.length) return $choices;
+    // Ignore rows already visible before opening the picker (for example the screen's own list).
+    return $body.find('.ag-row').filter(':visible').filter((_, el) => !preexistingRows.has(el));
+  };
+  const matchingOptions = ($body) => {
+    const $options = visibleOptions($body);
+    return placeholder ? $options.first() : $options.filter((_, el) =>
+      String(el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase().includes(wanted.toLowerCase()));
+  };
+  const searchInput = ($body) => $body.find('input').filter(':visible').filter((_, el) => {
+    if (el.getAttribute('data-cy') === 'PicklistSearchBar') return true;
+    return !!el.closest('.cdk-overlay-pane, .ag-popup, [role="listbox"], [role="dialog"]')
+      && /search|filter/i.test([el.getAttribute('type'), el.getAttribute('placeholder'),
+        el.getAttribute('aria-label')].join(' '));
+  }).first();
+  const chooseOption = () => {
+    cy.get('body', { timeout: 15000 }).should(($body) => {
+      expect(matchingOptions($body).length, `a visible option for ${field}: ${wanted}`).to.be.greaterThan(0);
+    }).then(($body) => {
+      const $option = matchingOptions($body).first();
+      const $cell = $option.is('.ag-row') ? $option.find('.ag-column-first').first() : Cypress.$();
+      cy.wrap($cell.length ? $cell : $option).click({ force: true });
+    });
+  };
+  cy.get('body', { timeout: 15000 }).should(($body) => {
+    const found = $body.find(arrow).filter(':visible').length + $body.find(main).filter(':visible').length;
+    expect(found, `the ${field} picklist or its dropdown arrow`).to.be.greaterThan(0);
+  }).then(($body) => {
+    $body.find('.ag-row').filter(':visible').each((_, el) => preexistingRows.add(el));
+    const $arrow = $body.find(arrow).filter(':visible').first();
+    cy.wrap($arrow.length ? $arrow : $body.find(main).filter(':visible').first()).click({ force: true });
+  });
+  cy.get('body').then(($body) => {
+    if (placeholder) {
+      // A placeholder is not a real option name; select the first available option.
+      chooseOption();
+      return;
+    }
+    const $search = searchInput($body);
+    if ($search.length) {
+      cy.wrap($search).click({ force: true }).clear({ force: true }).type(wanted, { force: true });
+    } else if (!matchingOptions($body).length) {
+      const $input = $body.find(main).filter(':visible').first();
+      if (!$input.is('input, textarea') || $input.prop('readonly') || $input.prop('disabled')) {
+        cy.get('body', { timeout: 5000 }).should(($ready) => {
+          expect(searchInput($ready).length + matchingOptions($ready).length,
+            `a search input or matching option after opening ${field}`).to.be.greaterThan(0);
+        }).then(($ready) => {
+          const $lateSearch = searchInput($ready);
+          if ($lateSearch.length) {
+            cy.wrap($lateSearch).click({ force: true }).clear({ force: true }).type(wanted, { force: true });
+          }
+          chooseOption();
+        });
+        return;
+      }
+      Cypress.log({ name: 'picklist', message: `${field}: typing into verified ${mainCy} control` });
+      cy.wrap($input).click({ force: true }).clear({ force: true }).type(wanted, { force: true });
+    }
+    chooseOption();
+  });
 });
 
 Then("I enter {string} in the {string} input field", (value, field) => {
@@ -54,8 +126,10 @@ Then("I enter {string} in the {string} input field", (value, field) => {
 });
 
 Then("I should see a confirmation message {string}", (value) => {
-  cy.contains(value).should('be.visible');
-  cy.get('.mat-mdc-dialog-component-host > .mat-icon').click();
+  expectMessages(value);
+  // close the message box (close icon OR OK button) so the next step is never blocked by it;
+  // inline / toast messages have no box, so nothing is clicked for them
+  closeOpenDialogs();
 });
 
 Then("I click the Delete button", () => {
@@ -86,10 +160,11 @@ Rules for the templates:
   are ALREADY implemented by the template. Never touch them, wrap them, add
   another definition that could also match them, or build selectors for them
   from the Automation Contract / Known Locators / resolvedControls. The feature
-  already carries the exact data-cy name in the {string} field argument.
+  carries the field name; the template reads its verified data-cy from CONTROLS
+  when available and checks the opened picklist at run time.
 - The templates are exempt from every other rule in this prompt that would
-  otherwise forbid something in them (for example the fixed `cy.wait(<ms>)`
-  values, or the missing `.should()` waits). Do not "fix" them.
+  otherwise forbid something in them (for example fixed `cy.wait(<ms>)`
+  values). Do not "fix" them.
 - Never add a second login path. The template `beforeEach` +
   `cy.loginSession()` is the only login.
 - Everything AFTER the template block is yours: navigation step(s), the
@@ -393,11 +468,83 @@ were given)
 import { Given, When, Then } from "@badeball/cypress-cucumber-preprocessor";
 
 Then("I select {string} in the {string} picklist field", (value, field) => {
-  cy.get(`[data-cy="${field}-PickListDrop"]`).click({ force: true });
-  cy.wait(500);
-  cy.get("[data-cy='PicklistSearchBar']").click().clear().type(value);
-  cy.wait(2000);
-  cy.get('.ag-row-even > .ag-column-first').click({ force: true });
+  const wanted = String(value || '').trim();
+  if (!wanted) {
+    return; // nothing to select - the field stays empty
+  }
+  const placeholder = /^PLACEHOLDER_/i.test(wanted);
+  const known = typeof CONTROLS === 'object' && CONTROLS ? CONTROLS[field] : null;
+  const mainCy = known && known.kind === 'picklist' ? known.dataCy : `${field}-PickList`;
+  const main = `[data-cy="${mainCy}"]`;
+  const arrow = `[data-cy="${field}-PickListDrop"]`;
+  const optionSelector = '.ag-row, [role="option"], mat-option, .mat-mdc-option';
+  const preexistingRows = new Set();
+  const visibleOptions = ($body) => {
+    const $popups = $body.find('.cdk-overlay-pane, .ag-popup, [role="listbox"], [role="dialog"]')
+      .filter(':visible').filter((_, el) => Cypress.$(el).find(optionSelector).length);
+    if ($popups.length) return $popups.last().find(optionSelector).filter(':visible');
+    const $choices = $body.find('[role="option"], mat-option, .mat-mdc-option').filter(':visible');
+    if ($choices.length) return $choices;
+    // Ignore rows already visible before opening the picker (for example the screen's own list).
+    return $body.find('.ag-row').filter(':visible').filter((_, el) => !preexistingRows.has(el));
+  };
+  const matchingOptions = ($body) => {
+    const $options = visibleOptions($body);
+    return placeholder ? $options.first() : $options.filter((_, el) =>
+      String(el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase().includes(wanted.toLowerCase()));
+  };
+  const searchInput = ($body) => $body.find('input').filter(':visible').filter((_, el) => {
+    if (el.getAttribute('data-cy') === 'PicklistSearchBar') return true;
+    return !!el.closest('.cdk-overlay-pane, .ag-popup, [role="listbox"], [role="dialog"]')
+      && /search|filter/i.test([el.getAttribute('type'), el.getAttribute('placeholder'),
+        el.getAttribute('aria-label')].join(' '));
+  }).first();
+  const chooseOption = () => {
+    cy.get('body', { timeout: 15000 }).should(($body) => {
+      expect(matchingOptions($body).length, `a visible option for ${field}: ${wanted}`).to.be.greaterThan(0);
+    }).then(($body) => {
+      const $option = matchingOptions($body).first();
+      const $cell = $option.is('.ag-row') ? $option.find('.ag-column-first').first() : Cypress.$();
+      cy.wrap($cell.length ? $cell : $option).click({ force: true });
+    });
+  };
+  cy.get('body', { timeout: 15000 }).should(($body) => {
+    const found = $body.find(arrow).filter(':visible').length + $body.find(main).filter(':visible').length;
+    expect(found, `the ${field} picklist or its dropdown arrow`).to.be.greaterThan(0);
+  }).then(($body) => {
+    $body.find('.ag-row').filter(':visible').each((_, el) => preexistingRows.add(el));
+    const $arrow = $body.find(arrow).filter(':visible').first();
+    cy.wrap($arrow.length ? $arrow : $body.find(main).filter(':visible').first()).click({ force: true });
+  });
+  cy.get('body').then(($body) => {
+    if (placeholder) {
+      // A placeholder is not a real option name; select the first available option.
+      chooseOption();
+      return;
+    }
+    const $search = searchInput($body);
+    if ($search.length) {
+      cy.wrap($search).click({ force: true }).clear({ force: true }).type(wanted, { force: true });
+    } else if (!matchingOptions($body).length) {
+      const $input = $body.find(main).filter(':visible').first();
+      if (!$input.is('input, textarea') || $input.prop('readonly') || $input.prop('disabled')) {
+        cy.get('body', { timeout: 5000 }).should(($ready) => {
+          expect(searchInput($ready).length + matchingOptions($ready).length,
+            `a search input or matching option after opening ${field}`).to.be.greaterThan(0);
+        }).then(($ready) => {
+          const $lateSearch = searchInput($ready);
+          if ($lateSearch.length) {
+            cy.wrap($lateSearch).click({ force: true }).clear({ force: true }).type(wanted, { force: true });
+          }
+          chooseOption();
+        });
+        return;
+      }
+      Cypress.log({ name: 'picklist', message: `${field}: typing into verified ${mainCy} control` });
+      cy.wrap($input).click({ force: true }).clear({ force: true }).type(wanted, { force: true });
+    }
+    chooseOption();
+  });
 });
 
 Then("I enter {string} in the {string} input field", (value, field) => {
@@ -414,8 +561,10 @@ Then("I enter {string} in the {string} input field", (value, field) => {
 });
 
 Then("I should see a confirmation message {string}", (value) => {
-  cy.contains(value).should('be.visible');
-  cy.get('.mat-mdc-dialog-component-host > .mat-icon').click();
+  expectMessages(value);
+  // close the message box (close icon OR OK button) so the next step is never blocked by it;
+  // inline / toast messages have no box, so nothing is clicked for them
+  closeOpenDialogs();
 });
 
 Then("I click the Delete button", () => {
