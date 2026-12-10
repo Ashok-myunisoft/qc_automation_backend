@@ -49,7 +49,7 @@ from service import screen_spec, value_gen  # screen spec (formjson + backend di
 from service import screen_facts, feature_passes, coverage_loop, extended_steps  # topic passes, coverage loop, extended steps
 from service import feature_fixer, template_steps  # code-only feature repair + fixed extended step definitions
 from service import history_store, tracking_export, teams_notify, scenario_counts
-from service import request_intent, append_editor, repo_catalog  # request classifier, optimised append editor, live module/screen list
+from service import request_intent, append_editor, repo_catalog, source_screen_discovery  # request classifier, optimised append editor, live module/screen list
 from service import refine_engine  # universal refine box: router, free-form edit, deepen merge, undo
 from service import job_manager
 from service import job_store
@@ -2138,9 +2138,11 @@ async def handle_discover(ws: WebSocket, session: dict, msg: dict):
     for module in modules:
         await send_log(ws, f"[{module}] scanning source repo for screens...", "secondary")
         filtered_src_tree = filter_tree_by_module(src_tree, module)
-        candidates = await resolve_source_module_screens_precise(filtered_src_tree, module)
+        candidates = await resolve_source_module_screens_precise(filtered_src_tree, module, src)
         if not candidates:
-            await send_log(ws, f"[{module}] no source screens found — skipping.", "danger")
+            reason = ("registered source screens could not be verified (check the component registry and source tree)"
+                      if source_screen_discovery.has_project_alias(module) else "no source screens found")
+            await send_log(ws, f"[{module}] {reason} — skipping.", "danger")
             summary_modules.append({"module": module, "total": 0, "new": 0, "existing": 0, "screens": []})
             continue
 
@@ -2891,9 +2893,11 @@ async def handle_auto_run(ws: WebSocket, session: dict, msg: dict):
                 candidates = [(item_screen, resolved_source)]
             else:
                 await send_log(ws, f"[{module}] scanning source repo for screens...", "secondary")
-                found = await resolve_source_module_screens_precise(filtered_src_tree, module)
+                found = await resolve_source_module_screens_precise(filtered_src_tree, module, src)
                 if not found:
-                    await send_log(ws, f"[{module}] no source screens found — skipping.", "danger")
+                    reason = ("registered source screens could not be verified (check the component registry and source tree)"
+                              if source_screen_discovery.has_project_alias(module) else "no source screens found")
+                    await send_log(ws, f"[{module}] {reason} — skipping.", "danger")
                     continue
                 candidates = [(c.dir.rsplit("/", 1)[-1], c) for c in found]
 

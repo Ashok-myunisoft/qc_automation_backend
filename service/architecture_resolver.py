@@ -1,9 +1,11 @@
+import asyncio
 import logging
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from Agents.architecture_agent import ArchitectureAgent
+from service import source_screen_discovery
 
 logger = logging.getLogger(__name__)
 
@@ -426,6 +428,16 @@ def filter_tree_by_module(tree: list[str], module: str, min_results: int = 20) -
     if not module_norm:
         return tree
 
+    # The live module may be labelled Financial while its Angular project is
+    # projects/finance. Prefer a real project folder over incidental filename
+    # matches such as financialstatementdesigner.
+    project_files = (source_screen_discovery.project_tree(tree, module)
+                     if source_screen_discovery.has_project_alias(module) else [])
+    if project_files:
+        logger.info("module filter for %r matched source project %r (%d path(s))",
+                    module, source_screen_discovery.project_key(module), len(project_files))
+        return project_files
+
     filtered = []
     for path in tree:
         for part in re.split(r"[/\\]", path):
@@ -465,7 +477,32 @@ async def resolve_source_screen_precise(tree: list[str], module: str, screen: st
     return resolve_source_screen(tree, module, screen)
 
 
-async def resolve_source_module_screens_precise(tree: list[str], module: str) -> list[ResolvedSource]:
+async def resolve_source_module_screens_precise(tree: list[str], module: str,
+                                               source_client=None) -> list[ResolvedSource]:
+    if source_screen_discovery.has_project_alias(module):
+        # The menu-driven host's component registry is authoritative enough
+        # to distinguish real registered screens from report subviews. Do not
+        # accept an incomplete one-folder AI answer for an aliased module.
+        if source_client is None:
+            logger.warning("source registry client unavailable for module %r", module)
+            return []
+        try:
+            registry_text = await asyncio.to_thread(
+                source_client.fetch_file, source_screen_discovery.REGISTRY_PATH)
+            directories, unmatched = source_screen_discovery.registered_screen_dirs(
+                tree, module, registry_text)
+        except Exception:
+            logger.exception("source registry lookup failed for module %r", module)
+            return []
+        if unmatched or not directories:
+            logger.warning("source registry incomplete for module %r: %d matched folders, unmatched=%s",
+                           module, len(directories), unmatched[:10])
+            return []
+        dirs_to_files = _group_by_dir(tree)
+        logger.info("source registry resolved module=%r -> %d screen folder(s)", module, len(directories))
+        return [ResolvedSource(dir=d, files=dirs_to_files[d], confidence=1.0,
+                               ambiguous=False, resolved_by="registry") for d in directories]
+
     result = await _architecture_agent.resolve_module(tree, module, repo_kind="source")
 
     if "error" not in result and isinstance(result.get("screens"), list) and result["screens"]:
