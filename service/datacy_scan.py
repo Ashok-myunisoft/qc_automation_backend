@@ -181,23 +181,29 @@ function scanFind(suffix, label) {
 // and copes with a screen that shows many. Each popup's text is logged, never
 // hidden: a popup on load usually means a failed API call.
 function dismissPopups({ quietMs = 1500, max = 15 } = {}) {
-  const CLOSERS = [
-    '.mat-mdc-dialog-component-host > .mat-icon',   // dialog close icon
-    'div.alertbutton',                              // OK / confirm button
-  ];
   const next = (n) => {
     if (n >= max) return;
     cy.wait(quietMs);                               // popups arrive late: wait for a quiet moment
     cy.get('body').then(($body) => {
-      for (const sel of CLOSERS) {
-        const $el = $body.find(sel).filter(':visible');
-        if ($el.length) {
-          const msg = $body.find('.mat-mdc-dialog-component-host').first().text().replace(/\s+/g, ' ').trim().slice(0, 200);
-          Cypress.log({ name: 'popup', message: msg || sel });
-          cy.wrap($el.first()).click({ force: true });
-          next(n + 1);                              // check again: another popup may have appeared
-          return;
-        }
+      const $dialog = $body.find('.cdk-overlay-pane .mat-mdc-dialog-container').filter(':visible').first();
+      const $close = $dialog.find('*')
+        .filter(':visible').filter((_, el) => {
+          if (el.hasAttribute('mat-dialog-close')) return true;
+          const label = el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '';
+          return /^(?:close|cancel|dismiss)$/i.test(label.trim())
+            && (el.matches('button, mat-icon, svg, [role="button"]')
+                || /(?:icon|close|cancel)/i.test(String(el.className || '')));
+        }).first();
+      const $alert = $body.find('div.alertbutton').filter(':visible').first();
+      const $target = $close.length ? $close : $alert;
+      if ($target.length) {
+        const msg = ($dialog.text() || $body.find('.mat-mdc-dialog-component-host').first().text())
+          .replace(/\s+/g, ' ').trim().slice(0, 200);
+        Cypress.log({ name: 'popup', message: msg || 'dismissed dialog' });
+        const $button = $target.closest('button');
+        cy.wrap($button.length ? $button : $target).click({ force: true });
+        next(n + 1);                              // check again: another popup may have appeared
+        return;
       }
     });
   };
@@ -309,21 +315,72 @@ function nodeIsVisible(el) {
   return nodeClickTarget(el).is(":visible");
 }
 
+function nodeCanScrollIntoView(el) {
+  const rect = el.getBoundingClientRect();
+  if (!rect.width || !rect.height) return false;
+  for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+    const style = node.ownerDocument.defaultView.getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse'
+        || node.getAttribute('aria-hidden') === 'true') return false;
+  }
+  return true;
+}
+
+function nodeIsReachable(el) {
+  return nodeIsVisible(el) || nodeCanScrollIntoView(el);
+}
+
+function hiddenNodeReason(el) {
+  const rect = el.getBoundingClientRect();
+  for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+    const style = node.ownerDocument.defaultView.getComputedStyle(node);
+    if (node.getAttribute('aria-hidden') === 'true') return `${node.tagName.toLowerCase()}: aria-hidden`;
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+      return `${node.tagName.toLowerCase()}${node.className ? '.' + String(node.className).trim().replace(/\s+/g, '.') : ''}: ${style.display}/${style.visibility}`;
+    }
+    if (node.getClientRects().length === 0) return `${node.tagName.toLowerCase()}: no layout box`;
+  }
+  return `node rect ${Math.round(rect.width)}x${Math.round(rect.height)} at ${Math.round(rect.x)},${Math.round(rect.y)}`;
+}
+
+function visibleOverlaySummary(doc) {
+  return Array.from(doc.querySelectorAll('.cdk-overlay-pane, [role="dialog"]'))
+    .filter((el) => Cypress.$(el).is(':visible'))
+    .slice(0, 3)
+    .map((el) => `${el.tagName.toLowerCase()}.${String(el.className || '').trim().replace(/\s+/g, '.')}: ${(el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120)}`)
+    .join(' | ') || 'none';
+}
+
+function menuSearchInput(doc) {
+  // Search is the ERP's own way to render menu entries that are not in the
+  // current tree view. Identify it by its label so screen-specific fields are
+  // never changed by the navigation scan.
+  return Cypress.$(doc.querySelectorAll('input')).filter((_, el) => {
+    const label = [el.getAttribute('placeholder'), el.getAttribute('aria-label')].join(' ');
+    return /search\s*menu|menu\s*search/i.test(label) && nodeIsReachable(el);
+  }).first();
+}
+
 function clickNode(el) {
   const name = el.getAttribute("data-cy") || "unknown menu node";
   // Re-query at click time: expanding a folder re-renders the menu and a
   // cy.wrap(oldElement) subject becomes detached/hidden before Cypress acts.
   cy.get('[data-cy*="-Menu"]', { timeout: 20000 })
     .filter((_, item) => item.getAttribute("data-cy") === name)
-    .filter(":visible")
+    .filter((_, item) => nodeIsReachable(item))
     .first()
-    .click({ force: true, scrollBehavior: false });
+    .scrollIntoView()
+    .should('be.visible')
+    .click({ force: true });
   dismissPopups({ quietMs: 800 });   // a popup here would hide the menu / the form that is read next
 }
 
 function findAndOpen(screen, hints, st) {
   const want = squash(screen);
   const hintKeys = hints.map(squash);
+  // Module data calls can show a dialog after the first quiet period. It makes
+  // app-root aria-hidden and causes every menu node to look unavailable.
+  dismissPopups({ quietMs: 250, max: 3 });
   cy.get("body").then(($body) => {
     const nodes = navNodes($body[0].ownerDocument);
     // Hidden child entries remain in the DOM.  Never click one directly: first
@@ -332,10 +389,14 @@ function findAndOpen(screen, hints, st) {
     nodes.forEach((n, i) => {
       if (n.kind === "MenuData" && squash(n.name) === want) allHits.push(i);
     });
-    const hits = allHits.filter((i) => nodeIsVisible(nodes[i].el));
+    const hits = allHits.filter((i) => nodeIsReachable(nodes[i].el));
+    if (st.searchActive) {
+      st.searchObservation = `${nodes.length} nodes, ${allHits.length} exact, ${hits.length} visible`;
+      if (allHits.length && !hits.length) st.searchObservation += ` (${hiddenNodeReason(nodes[allHits[0]].el)})`;
+    }
     const hiddenTargetFolders = new Set(
       allHits
-        .filter((i) => !nodeIsVisible(nodes[i].el))
+        .filter((i) => !nodeIsReachable(nodes[i].el))
         .flatMap((i) => pathTo(nodes, i).slice(0, -1).map(squash))
     );
     if (hits.length > 0) {
@@ -349,7 +410,7 @@ function findAndOpen(screen, hints, st) {
     }
     const folders = nodes
       .map((n, i) => ({ n: n, key: pathTo(nodes, i).join("/") }))
-      .filter((f) => f.n.kind === "MenuFolder" && nodeIsVisible(f.n.el) && !st.clicked.has(f.key));
+      .filter((f) => f.n.kind === "MenuFolder" && nodeIsReachable(f.n.el) && !st.clicked.has(f.key));
     if (folders.length === 0 && st.idle < 4) {
       // nothing left to open right now - the menu may still be loading, look again
       st.idle += 1;
@@ -357,11 +418,40 @@ function findAndOpen(screen, hints, st) {
       findAndOpen(screen, hints, st);
       return;
     }
+    if (folders.length === 0 && !st.searched) {
+      st.searched = true;
+      const $search = menuSearchInput($body[0].ownerDocument);
+      if ($search.length) {
+        Cypress.log({ name: 'menu', message: `"${screen}" not in the current menu tree; searching the menu` });
+        cy.wrap($search).scrollIntoView().should('be.visible').clear().type(screen, { parseSpecialCharSequences: false });
+        st.searchActive = true;
+        st.idle = 0;
+        cy.wait(800);
+        findAndOpen(screen, hints, st);
+        return;
+      }
+      const inputs = Array.from($body[0].ownerDocument.querySelectorAll('input'))
+        .slice(0, 12).map((el) => `${el.getAttribute('placeholder') || el.getAttribute('aria-label') || 'unlabelled'}:${Cypress.$(el).is(':visible') ? 'visible' : hiddenNodeReason(el)}`);
+      st.searchObservation = `menu search input unavailable; inputs: ${inputs.join(', ') || 'none'}`;
+      Cypress.log({ name: 'menu', message: st.searchObservation });
+    }
+    if (folders.length === 0 && st.searchActive) {
+      // A source name may differ from its live menu label. Restore the full
+      // menu before trying the existing similar-name matching below.
+      const $search = menuSearchInput($body[0].ownerDocument);
+      st.searchActive = false;
+      st.idle = 0;
+      if ($search.length) {
+        cy.wrap($search).scrollIntoView().should('be.visible').clear();
+        findAndOpen(screen, hints, st);
+        return;
+      }
+    }
     if (folders.length === 0 || st.attempt >= 150) {
       // every folder is open and still no menu item has exactly this name: take the most similar one
       const items = [];
       nodes.forEach((n, i) => {
-        if (n.kind === "MenuData" && nodeIsVisible(n.el)) {
+        if (n.kind === "MenuData" && nodeIsReachable(n.el)) {
           items.push({ idx: i, name: n.name, text: (n.el.innerText || "").trim() });
         }
       });
@@ -382,7 +472,7 @@ function findAndOpen(screen, hints, st) {
     }
     const seen = nodes.slice(0, 10).map((n) => n.name + "-" + n.kind + n.depth).join(", ");
     expect(folders.length > 0 && st.attempt < 150,
-      `the screen "${screen}" is in the menu (menu items on the page: ${nodes.length} [${seen}]; folders opened: ${Array.from(st.clicked).join(", ") || "none"})`).to.equal(true);
+      `the screen "${screen}" is in the menu (menu items on the page: ${nodes.length} [${seen}]; folders opened: ${Array.from(st.clicked).join(", ") || "none"}; menu search: ${st.searched ? "tried" : "unavailable"} [${st.searchObservation || 'no result'}]; exact nodes: ${allHits.length}, visible: ${hits.length}${allHits.length && !hits.length ? '; ' + hiddenNodeReason(nodes[allHits[0]].el) : ''}; overlays: ${visibleOverlaySummary($body[0].ownerDocument)})`).to.equal(true);
     st.idle = 0;
     st.attempt += 1;
     // folders named in the guessed path first, then the deepest (newly opened) ones
@@ -405,11 +495,13 @@ Then("I open the screen {string} in the module {string} via {string}", (screen, 
     cy.wrap($m).children('.card-image').scrollIntoView().should('be.visible').click();
   });
   dismissPopups();   // popups after opening the module, before the menu is read
-  // wait for the side menu to be drawn (this is the wait the old step had)
-  cy.get('[data-cy*="-MenuFolder"], [data-cy*="-MenuData"]', { timeout: 60000 }).should('have.length.greaterThan', 0);
+  // Menu nodes can exist behind the still-open module picker. Wait until the
+  // sidebar is actually visible before reading its tree.
+  cy.get('[data-cy*="-MenuFolder"], [data-cy*="-MenuData"]', { timeout: 60000 })
+    .filter(':visible').should('have.length.greaterThan', 0);
   cy.wait(1000);
   const hints = String(via || "").split("|").map((x) => x.trim()).filter(Boolean);
-  findAndOpen(screen, hints, { attempt: 0, idle: 0, clicked: new Set() });
+  findAndOpen(screen, hints, { attempt: 0, idle: 0, clicked: new Set(), searched: false, searchActive: false });
 })
 
 // Master screens often show only a list until Add New is pressed.
