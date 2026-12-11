@@ -717,10 +717,33 @@ def _run_scan_locked(module: str, screen: str, nav: list[str], is_mm: bool = Fal
 # --------------------------------------------------------------------------
 # cache
 # --------------------------------------------------------------------------
-def _cache_key(module: str, screen: str, nav: list[str], is_mm: bool = False) -> str:
+def _source_signature(source_files: list[dict] | None, project_analysis: dict | None) -> str:
+    """Change the scan key when the screen's source or FormJSON fields change."""
+    digest = hashlib.sha1()
+    for item in sorted(source_files or [], key=lambda f: str(f.get("path") or "")):
+        path = str(item.get("path") or "")
+        if not path or path.startswith("[backend]"):
+            continue
+        digest.update(path.encode("utf-8", "replace"))
+        digest.update(b"\0")
+        digest.update(str(item.get("content") or "").encode("utf-8", "replace"))
+        digest.update(b"\0")
+    spec = (project_analysis or {}).get("screen_spec") or {}
+    digest.update(str(spec.get("formjson_path") or "").encode("utf-8", "replace"))
+    for field in spec.get("fields") or []:
+        if isinstance(field, dict):
+            digest.update(json.dumps(field, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8", "replace"))
+            digest.update(b"\0")
+    return digest.hexdigest()[:12]
+
+
+def _cache_key(module: str, screen: str, nav: list[str], is_mm: bool = False,
+               source_signature: str = "") -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", f"{module}-{screen}".lower()).strip("-") or "screen"
+    scanner_version = hashlib.sha1(_SCAN_STEPS.encode("utf-8")).hexdigest()[:8]
     digest = hashlib.sha1(
-        ("v3|" + "|".join(nav) + "|" + os.getenv("SCAN_BASE_URL", "") + ("|mm" if is_mm else "")).encode("utf-8")
+        ("v4|" + "|".join(nav) + "|" + os.getenv("SCAN_BASE_URL", "")
+         + ("|mm" if is_mm else "") + "|" + scanner_version + "|" + source_signature).encode("utf-8")
     ).hexdigest()[:8]
     return f"{slug}-{digest}"
 
@@ -728,7 +751,9 @@ def _cache_key(module: str, screen: str, nav: list[str], is_mm: bool = False) ->
 def _load_cache(key: str) -> dict | None:
     if _flag("SCAN_FORCE_REFRESH", "0"):
         return None
-    ttl_hours = _int("SCAN_CACHE_HOURS", 168)
+    # Keep scans reusable for three days by default, while allowing deployments
+    # to override the lifetime with SCAN_CACHE_HOURS.
+    ttl_hours = _int("SCAN_CACHE_HOURS", 72)
     if ttl_hours <= 0:
         return None
     path = _cache_dir() / f"{key}.json"
@@ -1023,7 +1048,7 @@ _MAX_SIMILAR_PICKS = 3   # how many similar menu items are opened, at most, befo
 
 
 async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: LogFn,
-                         is_mm: bool = False) -> None:
+                         is_mm: bool = False, source_files: list[dict] | None = None) -> None:
     """`log(text, tone)` must be an async callable. Exceptions raised by `log`
     (for example a closed WebSocket) are NOT swallowed."""
     global _scan_lock
@@ -1048,7 +1073,7 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
         await say(f"data-cy scan skipped: navigation path {nav or 'is empty'} needs at least a module and a screen.", "muted")
         return
 
-    key = _cache_key(module, screen, nav, is_mm)
+    key = _cache_key(module, screen, nav, is_mm, _source_signature(source_files, project_analysis))
     scan = _load_cache(key)
     if scan:
         await say(f"data-cy scan: using saved scan from {str(scan.get('scanned_at', ''))[:16]} "

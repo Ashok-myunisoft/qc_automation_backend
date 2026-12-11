@@ -231,6 +231,8 @@ class Ctx:
         except Exception:  # noqa: BLE001
             logger.exception("feature_fixer: update pool unavailable - repeated update values are only reported")
         self.notes: list = []
+        self.unresolved_assertions: list[dict[str, str]] = []
+        self.unresolved_actions: list[dict[str, str]] = []
         self.nav: list = []
         try:
             from service import datacy_scan as _ds
@@ -411,7 +413,7 @@ def _normalize_text(text: str):
     m = re.match(r'^I enter "([^"]*)" in the "([^"]*)" (combobox|picklist|radio) field$', t, re.I)
     if m:
         return f'I select "{m.group(1)}" in the "{m.group(2)}" {m.group(3).lower()} field'
-    m = re.match(r'^the "([^"]*)" checkbox field should (?:be set to|show) "([^"]*)"$', t, re.I)
+    m = re.match(r'^the "([^"]*)" checkbox(?: field)? should (?:be set to|show) "([^"]*)"$', t, re.I)
     if m:
         return f'the "{m.group(1)}" field should show "{m.group(2)}"'
     m = re.match(r'^the "([^"]*)" is set to "([^"]*)"$', t, re.I)
@@ -440,34 +442,36 @@ _LABEL_PREFIX_RE = re.compile(r"^\[[A-Za-z_ ]{3,20}\]\s*")
 
 
 def _p_normalize_steps(items, ctx):
-    n = 0
+    rewritten = removed = 0
     for o in _outlines(items):
         # "[required] Code* Should not be Empty": the bracket is only the label of the known-message list
         for s in o.steps:
             m = re.match(r'^(I should see a confirmation message ")\[[A-Za-z_ ]{3,20}\]\s*(.*)$', s.text)
             if m:
                 s.text = m.group(1) + m.group(2)
-                n += 1
+                rewritten += 1
         for t in o.tables:
             for ci, h in enumerate(t.header):
                 if "expected" in h.lower():
                     for row in t.rows:
                         if ci < len(row) and _LABEL_PREFIX_RE.match(row[ci]):
                             row[ci] = _LABEL_PREFIX_RE.sub("", row[ci])
-                            n += 1
+                            rewritten += 1
         out = []
         for s in o.steps:
             new = _normalize_text(s.text)
             if new is None:
-                n += 1
+                removed += 1
+                if s.kw == "Then" or re.search(r"\b(?:should|expected|assert|result)\b", s.text, re.I):
+                    ctx.unresolved_assertions.append({"scenario": o.title, "step": s.text})
                 continue
             if new != s.text:
-                n += 1
+                rewritten += 1
                 s = Step(s.kw, new)
             out.append(s)
         o.steps = out
-    if n:
-        ctx.note(f"reworded or removed {n} step(s) that did not match the step vocabulary")
+    if rewritten or removed:
+        ctx.note(f"reworded {rewritten} step(s) and removed {removed} unsupported step(s)")
 
 
 def _p_unknown_fields(items, ctx):
@@ -1812,6 +1816,10 @@ def _p_vocabulary(items, ctx):
                 keep.append(s)
                 continue
             removed += 1
+            if s.kw == "Then" or re.search(r"\b(?:should|expected|assert|result|confirmation|error)\b", s.text, re.I):
+                ctx.unresolved_assertions.append({"scenario": o.title, "step": s.text})
+            else:
+                ctx.unresolved_actions.append({"scenario": o.title, "step": s.text})
             ctx.note(f'step not in the vocabulary, removed: "{s.text}" (scenario "{o.title}")')
         o.steps = keep
         if not o.steps:
@@ -2095,7 +2103,8 @@ def fix_feature(feature_text: str, project_analysis: dict | None = None, behavio
         text = render(items)
         if "Feature:" in feature_text and "Feature:" not in text:
             return feature_text, {"notes": ["feature fixer output was invalid - kept the original"]}
-        return text, {"notes": ctx.notes}
+        return text, {"notes": ctx.notes, "unresolved_assertions": ctx.unresolved_assertions,
+                      "unresolved_actions": ctx.unresolved_actions}
     except Exception:  # noqa: BLE001
         logger.exception("feature_fixer failed - keeping the feature as it was")
         return feature_text, {"notes": ["feature fixer failed - kept the original"]}

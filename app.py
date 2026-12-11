@@ -1660,6 +1660,7 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                 project_analysis, module, screen_name,
                 lambda text, tone="secondary": send_log(ws, f"{tag}{text}", tone),
                 is_mm=is_mm_screen,
+                source_files=project_context.get("source_files") or [],
             )
         except WebSocketDisconnect:
             raise
@@ -1809,6 +1810,8 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
         # Code-only repair of what the passes cannot see of each other (service/feature_fixer.py): unique record
         # codes, "new record field" steps, rows the screen cannot run, delete order, rebuilt open-existing / list
         # scenarios. It needs the extended step vocabulary, so it runs for every screen that has a formjson spec.
+        _fixer_unresolved_assertions = []
+        _fixer_unresolved_actions = []
         if _extended:
             try:
                 from service import screen_behavior as _screen_behavior
@@ -1816,12 +1819,16 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                     or _screen_behavior.extract_behavior(project_context.get("source_files") or [])
                 test_cases, _ff_report = feature_fixer.fix_feature(
                     test_cases, project_analysis, _ff_behavior, script_builder.controls_from_analysis(project_analysis))
+                _fixer_unresolved_assertions = _ff_report.get("unresolved_assertions") or []
+                _fixer_unresolved_actions = _ff_report.get("unresolved_actions") or []
                 for _ff_note in _ff_report["notes"][:25]:
                     await send_log(ws, f"{tag}{_ff_note}.", "secondary")
                 if len(_ff_report["notes"]) > 25:
                     await send_log(ws, f"{tag}... and {len(_ff_report['notes']) - 25} more fix(es) - see the backend log.", "muted")
                 for _ff_note in _ff_report["notes"]:
                     logger.info("%sfeature fixer: %s", tag, _ff_note)
+                if _fixer_unresolved_assertions or _fixer_unresolved_actions:
+                    await send_log(ws, f"{tag}{len(_fixer_unresolved_assertions)} assertion(s) and {len(_fixer_unresolved_actions)} action(s) could not be translated and need review in the validation results.", "danger")
             except WebSocketDisconnect:
                 raise
             except Exception:
@@ -1882,6 +1889,23 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             test_cases=test_cases, generated_script=generated_script,
         )
         validation_result = _merge_step_findings(validation_result, step_findings, step_repaired)
+        if _fixer_unresolved_assertions or _fixer_unresolved_actions:
+            for item in _fixer_unresolved_assertions[:20]:
+                validation_result.setdefault("findings", []).append({
+                    "severity": "major", "area": "assertions",
+                    "scenario_or_step": item["scenario"],
+                    "description": f"An assertion was removed because no supported step matched: {item['step']}",
+                    "recommendation": "Add a supported assertion for this scenario before relying on its result.",
+                })
+            for item in _fixer_unresolved_actions[:20]:
+                validation_result.setdefault("findings", []).append({
+                    "severity": "major", "area": "actions",
+                    "scenario_or_step": item["scenario"],
+                    "description": f"An action was removed because no supported step matched: {item['step']}",
+                    "recommendation": "Add a supported action step for this scenario before relying on its result.",
+                })
+            if validation_result.get("overall_verdict") in (None, "pass"):
+                validation_result["overall_verdict"] = "pass_with_warnings"
     except WebSocketDisconnect:
         logger.warning("%sclient disconnected during generation - stopping", tag)
         raise

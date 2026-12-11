@@ -536,13 +536,16 @@ def entity_candidates(source_files: list[dict], formname: str, saveurl: dict[str
         ent = entity_from_route(route)
         if ent:
             out.append((ent, "saveurl"))
+    # The form's own entity is a stronger match than service keys from lookup
+    # controls on the page (for example Skill loading SkillDomain options).
+    if formname:
+        out.append((formname, "form name"))
     for f in source_files or []:
         if str(f.get("path", "")).endswith(".ts"):
             for m in _SERVICE_KEY_RE.finditer(f.get("content") or ""):
                 ent = m.group(1).replace(".", "")
                 if (ent, "service url keys") not in out:
                     out.append((ent, "service url keys"))
-    out.append((formname, "form name"))
     seen, uniq = set(), []
     for ent, how in out:
         if _n(ent) not in seen:
