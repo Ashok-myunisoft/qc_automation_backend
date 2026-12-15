@@ -6,6 +6,7 @@ from pathlib import Path
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatClient
 from dotenv import load_dotenv
+from service import token_usage
 
 load_dotenv()
 
@@ -98,11 +99,11 @@ MESSAGES ALREADY USED AS ExpectedResult (copy one verbatim when it fits; never i
 ONE EXISTING SCENARIO, ONLY AS A STYLE REFERENCE (do not copy its data or title):
 {context.get("example") or "(none)"}
 """
-        response = await self.agent.run(message)
+        response = await token_usage.run(self.agent, message, agent_name="AppendAgent")
         return _strip_fence(response.text)
 
     async def classify_text(self, prompt: str) -> str:
-        response = await self.classifier.run(prompt)
+        response = await token_usage.run(self.classifier, prompt, agent_name="RequestClassifierAgent")
         return _strip_fence(response.text)
 
     # ------------------------------------------------------------------
@@ -113,7 +114,7 @@ ONE EXISTING SCENARIO, ONLY AS A STYLE REFERENCE (do not copy its data or title)
         `history` = the recent chat of this screen, so that "do the same for Quantity" can be understood."""
         message = text if not history else (
             f"EARLIER CHAT (oldest first):\n{history}\n\nNEW MESSAGE (split ONLY this one):\n{text}")
-        response = await self.router.run(message)
+        response = await token_usage.run(self.router, message, agent_name="RefineRouterAgent")
         return _strip_fence(response.text)
 
     async def edit_feature(self, instruction: str, context: dict, previous_error: str = "") -> str:
@@ -138,7 +139,7 @@ MESSAGES ALREADY USED AS ExpectedResult:
 TITLES OF EVERY SCENARIO IN THE FILE (use these exact titles for replace / delete):
 {titles}
 """
-        response = await self.editor.run(message)
+        response = await token_usage.run(self.editor, message, agent_name="RefineEditAgent")
         return _strip_fence(response.text)
 
     async def edit_script(self, instruction: str, context: dict, previous_error: str = "") -> str:
@@ -155,7 +156,7 @@ THE SCRIPT ({context.get("note")}):
 STEP SENTENCES USED IN THE FEATURE (the script must keep defining every one of them):
 {steps}
 """
-        response = await self.script_editor.run(message)
+        response = await token_usage.run(self.script_editor, message, agent_name="RefineScriptAgent")
         return _strip_fence(response.text)
 
     async def answer_question(self, question: str, overview: str, feature_text: str = "", script_text: str = "",
@@ -171,5 +172,5 @@ STEP SENTENCES USED IN THE FEATURE (the script must keep defining every one of t
             message += f"\n\nTHE FEATURE FILE:\n{feature_text}"
         if script_text:
             message += f"\n\nTHE CYPRESS SCRIPT:\n{script_text}"
-        response = await self.answerer.run(message)
+        response = await token_usage.run(self.answerer, message, agent_name="RefineAnswerAgent")
         return (response.text or "").strip()

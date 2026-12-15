@@ -6,6 +6,7 @@ from pathlib import Path
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatClient
 from dotenv import load_dotenv
+from service import token_usage
 
 load_dotenv()
 
@@ -161,7 +162,7 @@ the matching action):
 - edit -> data-cy="EditForm"
 - attachments -> data-cy="FormAttachment"
 """
-        response = await self.agent.run(user_message)
+        response = await token_usage.run(self.agent, user_message, agent_name="ScriptGenerateAgent")
         script = _strip_outer_javascript_fence(response.text)
         violations = _script_output_violations(script)
         if not violations:
@@ -199,7 +200,7 @@ Automation contract:
 Invalid script to repair:
 {script}
 """
-        repaired = _strip_outer_javascript_fence((await self.agent.run(repair_message)).text)
+        repaired = _strip_outer_javascript_fence((await token_usage.run(self.agent, repair_message, agent_name="ScriptGenerateAgent")).text)
         remaining = _script_output_violations(repaired)
         if remaining:
             logger.error("ScriptGenerateAgent repair output still fails gate: %s", remaining)
@@ -256,7 +257,7 @@ Feature file (authoritative - every step must have exactly one definition):
 Script to repair:
 {script}
 """
-        repaired = _strip_outer_javascript_fence((await self.agent.run(repair_message)).text)
+        repaired = _strip_outer_javascript_fence((await token_usage.run(self.agent, repair_message, agent_name="ScriptGenerateAgent")).text)
         remaining = _script_output_violations(repaired)
         if remaining:
             logger.warning("ScriptGenerateAgent.repair_script output failed the output gate: %s", remaining)
@@ -309,5 +310,5 @@ REFERENCE DEFINITIONS (style only; the BEHAVIOR values belong to another screen 
 SCREEN SOURCE:
 {chr(10).join(files)}
 """
-        response = await self._ext_agent.run(message)
+        response = await token_usage.run(self._ext_agent, message, agent_name="ExtendedStepsAgent")
         return _strip_outer_javascript_fence(response.text or "")

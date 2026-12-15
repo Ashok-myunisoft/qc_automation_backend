@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from service import screen_spec as _screen_spec, value_gen as _value_gen  # screen spec
+from service import token_usage
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ Choose each field's step sentence (picklist / input / combobox / date / radio / 
 textarea) from the suffix of that field's verified data-cy.{spec_block}{_ext_vocab}
 """
 
-        response = await self.agent.run(user_message)
+        response = await token_usage.run(self.agent, user_message, agent_name="TestCaseAgent")
         return response.text
 
     async def generate_pass(self, prefix: str, tail: str) -> str:
@@ -92,7 +93,7 @@ textarea) from the suffix of that field's verified data-cy.{spec_block}{_ext_voc
                 name="FeaturePassAgent", client=self.client,
                 instructions=Path("prompts/feature_pass_prompt.txt").read_text(encoding="utf-8"),
             )
-        response = await self._pass_agent.run(prefix + "\n\n" + tail)
+        response = await token_usage.run(self._pass_agent, prefix + "\n\n" + tail, agent_name="FeaturePassAgent")
         text = (response.text or "").strip()
         if text.startswith("```"):
             text = re.sub(r"^```[a-zA-Z]*[ \t]*\r?\n", "", text)
@@ -137,7 +138,7 @@ Defects found:
 Feature file to repair:
 {test_cases}
 """
-        response = await self.agent.run(user_message)
+        response = await token_usage.run(self.agent, user_message, agent_name="TestCaseAgent")
         text = response.text.strip()
         if text.startswith("```"):  # tolerate a stray Markdown fence
             text = re.sub(r"^```[a-zA-Z]*[ \t]*\r?\n", "", text)

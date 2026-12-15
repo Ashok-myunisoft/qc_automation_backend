@@ -49,7 +49,7 @@ from service import screen_spec, value_gen  # screen spec (formjson + backend di
 from service import screen_facts, feature_passes, coverage_loop, extended_steps  # topic passes, coverage loop, extended steps
 from service import feature_fixer, template_steps  # code-only feature repair + fixed extended step definitions
 from service import history_store, tracking_export, teams_notify, scenario_counts
-from service import request_intent, append_editor, repo_catalog, source_screen_discovery  # request classifier, optimised append editor, live module/screen list
+from service import request_intent, append_editor, repo_catalog, source_screen_discovery, token_usage  # request classifier, optimised append editor, live module/screen list
 from service import refine_engine  # universal refine box: router, free-form edit, deepen merge, undo
 from service import job_manager
 from service import job_store
@@ -1110,6 +1110,7 @@ async def _append_define_steps(sentences: list[str], script: str, previous_error
     return await script_generate_agent.generate_extended_steps(sentences, script, [], {}, previous_error=previous_error)
 
 
+@token_usage.screen_scoped("label")
 async def _append_one_screen(existing_feature: str, existing_script: str,
                               append_request: str, label: str | None = None) -> dict | None:
     """Applies a free-text request (scenario, test-data change, comment line) to one screen's existing
@@ -1470,6 +1471,7 @@ async def _add_extended_steps(ws: WebSocket, tag: str, test_cases: str, base_scr
     return base_script
 
 
+@token_usage.screen_scoped("screen_name")
 async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                                 screen_name: str, resolved_source: ResolvedSource,
                                 user_request: str, label: str | None = None,
@@ -2088,7 +2090,9 @@ async def handle_generate_decision(ws: WebSocket, session: dict, msg: dict):
         await send_log(ws, f"will replace existing tests at {resolved_output.dir} on approve.", "secondary")
     else:
         await send_log(ws, "appending to existing tests...", "accent")
-        result = await _append_one_screen(pending["existing_feature"], pending["existing_script"], append_request)
+        result = await _append_one_screen(
+            pending["existing_feature"], pending["existing_script"], append_request, label=f"{module}/{screen}",
+        )
         if not result or "error" in result:
             await send_error(ws, f"could not apply that addition — {result.get('error') if result else 'unknown error'}")
             session.pop("pending_generate", None)
@@ -3170,6 +3174,7 @@ async def handle_refine(ws: WebSocket, session: dict, msg: dict):
     session["refine_task"] = asyncio.current_task() # lets "refine_stop" cancel exactly this request
     session.pop("refine_stop_requested", None)
     await send_status(ws, "resolving")
+    telemetry_screen_token = token_usage.set_screen(screen_name)
     pre = refine_engine.capture(holder)
     history = refine_engine.chat_text(session, label)
     applied: list[str] = []
@@ -3313,7 +3318,10 @@ async def handle_refine(ws: WebSocket, session: dict, msg: dict):
                             "can_undo": refine_engine.can_undo(session, holder), "diff": diff, "stopped": stopped})
         await send_status(ws, _review_phase(session))
 
-    await asyncio.shield(_finish())                 # a late Stop click must not leave the box waiting for its reply
+    try:
+        await asyncio.shield(_finish())             # a late Stop click must not leave the box waiting for its reply
+    finally:
+        token_usage.reset_screen(telemetry_screen_token)
 
 
 async def handle_refine_undo(ws: WebSocket, session: dict, msg: dict):

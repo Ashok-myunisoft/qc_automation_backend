@@ -3,6 +3,7 @@ import os
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatClient
 from dotenv import load_dotenv
+from service import token_usage
 from pathlib import Path
 
 load_dotenv()
@@ -40,7 +41,7 @@ Generated Script:
 Return JSON only.
 """
 
-        response = await self.agent.run(message)
+        response = await token_usage.run(self.agent, message, agent_name="ValidateAgent")
         text = response.text.strip()
         if text.startswith("```"):  # tolerate a stray Markdown fence around the JSON
             text = text.strip("`").strip()

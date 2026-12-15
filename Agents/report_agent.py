@@ -5,6 +5,7 @@ from pathlib import Path
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatClient
 from dotenv import load_dotenv
+from service import token_usage
 
 load_dotenv()
 
@@ -57,7 +58,7 @@ Run data (compact — do NOT paraphrase these numbers back at me, use them as fa
 {json.dumps(distilled, indent=2)}
 """
         try:
-            response = await self.agent.run(message)
+            response = await token_usage.run(self.agent, message, agent_name="ReportAgent")
         except Exception:
             return ""
         return (response.text or "").strip()

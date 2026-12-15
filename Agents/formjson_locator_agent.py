@@ -15,6 +15,7 @@ from pathlib import Path
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatClient
 from dotenv import load_dotenv
+from service import token_usage
 
 
 load_dotenv()
@@ -47,8 +48,9 @@ class FormJsonLocatorAgent:
         )
 
     async def locate(self, context: dict) -> str | None:
-        response = await self.agent.run(
-            "FormJSON location context:\n" + json.dumps(context, ensure_ascii=False)
+        response = await token_usage.run(
+            self.agent, "FormJSON location context:\n" + json.dumps(context, ensure_ascii=False),
+            agent_name="FormJsonLocatorAgent", screen=context.get("screen") or context.get("screen_name"),
         )
         logger.info("FormJsonLocatorAgent raw response=%s", response.text)
         try:

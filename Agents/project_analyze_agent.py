@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from service.screen_spec import rules_for as _spec_rules_for  # screen spec: extra rules only when a spec exists
+from service import token_usage
 
 logger = logging.getLogger(__name__)
 
@@ -98,13 +99,13 @@ class ProjectAnalysisAgent:
             if mm_agent is not None:
                 try:
                     logger.info("ProjectAnalysisAgent: MM screen -> model=%s", self._mm_model)
-                    return (await mm_agent.run(message)).text
+                    return (await token_usage.run(mm_agent, message, agent_name="ProjectAnalysisAgentMM")).text
                 except Exception as e:
                     logger.warning(
                         "MM analysis on model %s failed (%s) - falling back to the regular analysis model",
                         self._mm_model, e,
                     )
-        return (await self.agent.run(message)).text
+        return (await token_usage.run(self.agent, message, agent_name="ProjectAnalysisAgent")).text
 
     async def analyze(self, project_context: dict, user_request: str):
         is_mm = _is_mm_context(project_context)

@@ -9,6 +9,7 @@ from agent_framework.openai import OpenAIChatClient
 from dotenv import load_dotenv
 
 from service import db_service
+from service import token_usage
 
 load_dotenv()
 
@@ -104,7 +105,7 @@ source_hints:
 {chr(10).join(f"- {h}" for h in source_hints) if source_hints else "(none available)"}
 """
         try:
-            response = await self.agent.run(user_message, tools=_TOOLS)
+            response = await token_usage.run(self.agent, user_message, agent_name="BusinessContextAgent", screen=screen, tools=_TOOLS)
         except Exception as e:
             logger.warning("BusinessContextAgent call failed: %s", e)
             return {"error": f"agent call failed: {e}"}

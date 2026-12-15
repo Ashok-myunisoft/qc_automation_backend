@@ -5,6 +5,7 @@ from pathlib import Path
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatClient
 from dotenv import load_dotenv
+from service import token_usage
 
 load_dotenv()
 
@@ -23,9 +24,9 @@ class ArchitectureAgent:
             instructions=self.instructions,
         )
 
-    async def _ask(self, user_message: str) -> dict:
+    async def _ask(self, user_message: str, screen: str | None = None) -> dict:
         try:
-            response = await self.agent.run(user_message)
+            response = await token_usage.run(self.agent, user_message, agent_name="ArchitectureAgent", screen=screen)
         except Exception as e:
             logger.warning("ArchitectureAgent call failed: %s", e)
             return {"error": f"agent call failed: {e}"}
@@ -49,7 +50,7 @@ screen: {screen}
 repo file paths:
 {chr(10).join(tree)}
 """
-        result = await self._ask(user_message)
+        result = await self._ask(user_message, screen)
         return result
 
     async def resolve_module(self, tree: list[str], module: str, repo_kind: str) -> dict:

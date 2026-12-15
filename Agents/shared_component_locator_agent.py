@@ -7,6 +7,7 @@ from pathlib import Path
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatClient
 from dotenv import load_dotenv
+from service import token_usage
 
 
 load_dotenv()
@@ -41,9 +42,9 @@ class SharedComponentLocatorAgent:
         )
 
     async def resolve(self, resolution_context: dict) -> dict:
-        response = await self.agent.run(
-            "Shared-component locator resolution context:\n"
-            + json.dumps(resolution_context, indent=2)
+        response = await token_usage.run(
+            self.agent, "Shared-component locator resolution context:\n" + json.dumps(resolution_context, indent=2),
+            agent_name="SharedComponentLocatorAgent",
         )
         logger.info("SharedComponentLocatorAgent raw response=%s", response.text)
         try:
