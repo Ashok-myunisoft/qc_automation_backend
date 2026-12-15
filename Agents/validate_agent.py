@@ -1,7 +1,7 @@
 import json
 import os
 from agent_framework import Agent
-from agent_framework.openai import OpenAIChatClient
+from agent_framework.openai import OpenAIChatCompletionClient
 from dotenv import load_dotenv
 from service import token_usage
 from pathlib import Path
@@ -11,7 +11,7 @@ load_dotenv()
 
 class ValidateAgent:
     def __init__(self):
-        self.client = OpenAIChatClient(
+        self.client = OpenAIChatCompletionClient(
             model=os.getenv("OPENAI_MODEL")
         )
         self.validate_prompt = Path(

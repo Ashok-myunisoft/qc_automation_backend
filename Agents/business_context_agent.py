@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Annotated
 
 from agent_framework import Agent, tool
-from agent_framework.openai import OpenAIChatClient
+from agent_framework.openai import OpenAIChatCompletionClient
 from dotenv import load_dotenv
 
 from service import db_service
@@ -83,7 +83,7 @@ class BusinessContextAgent:
     for the whole generate pipeline."""
 
     def __init__(self):
-        self.client = OpenAIChatClient(model=os.getenv("OPENAI_MODEL"))
+        self.client = OpenAIChatCompletionClient(model=os.getenv("OPENAI_MODEL"))
         self.instructions = Path(
             "prompts/business_context_prompt.txt").read_text(encoding="utf-8")
 

@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 from agent_framework import Agent
-from agent_framework.openai import OpenAIChatClient
+from agent_framework.openai import OpenAIChatCompletionClient
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 class TestCaseAgent:
     def __init__(self):
-        self.client = OpenAIChatClient(
+        self.client = OpenAIChatCompletionClient(
             model=os.getenv("AI_MODEL")
         )
 

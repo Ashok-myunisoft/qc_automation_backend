@@ -3,7 +3,7 @@ import logging
 import os
 from pathlib import Path
 from agent_framework import Agent
-from agent_framework.openai import OpenAIChatClient
+from agent_framework.openai import OpenAIChatCompletionClient
 from dotenv import load_dotenv
 from service import token_usage
 
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 class ArchitectureAgent:
     def __init__(self):
-        self.client = OpenAIChatClient(model=os.getenv("OPENAI_MODEL"))
+        self.client = OpenAIChatCompletionClient(model=os.getenv("OPENAI_MODEL"))
         self.instructions = Path(
             "prompts/architecture_prompt.txt").read_text(encoding="utf-8")
 

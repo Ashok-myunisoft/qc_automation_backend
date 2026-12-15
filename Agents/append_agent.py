@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 from agent_framework import Agent
-from agent_framework.openai import OpenAIChatClient
+from agent_framework.openai import OpenAIChatCompletionClient
 from dotenv import load_dotenv
 from service import token_usage
 
@@ -36,33 +36,33 @@ class AppendAgent:
         self.instructions = Path("prompts/append_prompt.txt").read_text(encoding="utf-8")
         self.agent = Agent(
             name="AppendAgent",
-            client=OpenAIChatClient(model=scenario_model),
+            client=OpenAIChatCompletionClient(model=scenario_model),
             instructions=self.instructions,
         )
         self.classifier = Agent(
             name="RequestClassifierAgent",
-            client=OpenAIChatClient(model=classify_model),
+            client=OpenAIChatCompletionClient(model=classify_model),
             instructions="You classify short QA requests. Reply with JSON only, no prose, no markdown.",
         )
         # universal refine box (service/refine_engine.py)
         self.router = Agent(
             name="RefineRouterAgent",
-            client=OpenAIChatClient(model=classify_model),
+            client=OpenAIChatCompletionClient(model=classify_model),
             instructions=Path("prompts/refine_router_prompt.txt").read_text(encoding="utf-8"),
         )
         self.editor = Agent(
             name="RefineEditAgent",
-            client=OpenAIChatClient(model=scenario_model),
+            client=OpenAIChatCompletionClient(model=scenario_model),
             instructions=Path("prompts/refine_edit_prompt.txt").read_text(encoding="utf-8"),
         )
         self.script_editor = Agent(
             name="RefineScriptAgent",
-            client=OpenAIChatClient(model=scenario_model),
+            client=OpenAIChatCompletionClient(model=scenario_model),
             instructions=Path("prompts/refine_script_prompt.txt").read_text(encoding="utf-8"),
         )
         self.answerer = Agent(
             name="RefineAnswerAgent",
-            client=OpenAIChatClient(model=classify_model),
+            client=OpenAIChatCompletionClient(model=classify_model),
             instructions=("You answer a QA engineer's question about ONE screen of an ERP application: its Gherkin feature file "
                           "and its Cypress script. You are given an overview, the feature text, the script text (or the parts "
                           "related to the question), the fields that exist on the screen and the earlier chat. "

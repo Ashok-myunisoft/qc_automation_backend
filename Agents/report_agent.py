@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 from agent_framework import Agent
-from agent_framework.openai import OpenAIChatClient
+from agent_framework.openai import OpenAIChatCompletionClient
 from dotenv import load_dotenv
 from service import token_usage
 
@@ -41,7 +41,7 @@ def _distill(run_results: list[dict]) -> dict:
 
 class ReportAgent:
     def __init__(self):
-        self.client = OpenAIChatClient(model=os.getenv("OPENAI_MODEL"))
+        self.client = OpenAIChatCompletionClient(model=os.getenv("OPENAI_MODEL"))
         self.instructions = Path("prompts/report_prompt.txt").read_text(encoding="utf-8")
         self.agent = Agent(
             name="ReportAgent",

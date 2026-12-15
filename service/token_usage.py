@@ -1,6 +1,6 @@
 """Per-call OpenAI token telemetry.
 
-The agent framework passes the OpenAI Responses API usage through on every
+The agent framework passes provider-reported usage through on every
 ``AgentResponse``.  Keep collection in this small shared module so all agents
 report the same fields and no prompt-length approximation is ever used.
 """
@@ -67,7 +67,10 @@ async def run(agent: Any, message: Any, *, agent_name: str, screen: str | None =
         "screen": active_screen,
         "agent": agent_name,
         "input_tokens": usage.get("input_token_count"),
-        "cached_tokens": usage.get("openai.cached_input_tokens", usage.get("cache_read_input_token_count", 0)),
+        "cached_tokens": usage.get(
+            "cache_read_input_token_count",
+            usage.get("prompt/cached_tokens", usage.get("openai.cached_input_tokens", 0)),
+        ),
         "output_tokens": usage.get("output_token_count"),
         "model": getattr(response, "model", None),
         "response_id": getattr(response, "response_id", None),

@@ -4,7 +4,7 @@ import re
 import os
 from pathlib import Path
 from agent_framework import Agent
-from agent_framework.openai import OpenAIChatClient
+from agent_framework.openai import OpenAIChatCompletionClient
 from dotenv import load_dotenv
 from service import token_usage
 
@@ -93,7 +93,7 @@ class ScriptGenerateAgent:
     def __init__(self):
        
         model =  os.getenv("AI_MODEL")
-        self.client = OpenAIChatClient(model=model)
+        self.client = OpenAIChatCompletionClient(model=model)
 
         with open("prompts/script_generate_prompt.txt", "r", encoding="utf-8") as f:
             self.instructions = f.read()

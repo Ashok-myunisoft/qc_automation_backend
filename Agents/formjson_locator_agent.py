@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 from agent_framework import Agent
-from agent_framework.openai import OpenAIChatClient
+from agent_framework.openai import OpenAIChatCompletionClient
 from dotenv import load_dotenv
 from service import token_usage
 
@@ -37,7 +37,7 @@ class FormJsonLocatorAgent:
     """Suggests a moved formjson path only after deterministic lookup failed."""
 
     def __init__(self):
-        self.client = OpenAIChatClient(
+        self.client = OpenAIChatCompletionClient(
             model=os.getenv("FORMJSON_LOCATOR_MODEL", os.getenv("ANALYSIS_OPENAI_MODEL", os.getenv("OPENAI_MODEL")))
         )
         self.instructions = Path("prompts/formjson_locator_prompt.txt").read_text(encoding="utf-8")

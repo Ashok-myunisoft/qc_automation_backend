@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 from agent_framework import Agent
-from agent_framework.openai import OpenAIChatClient
+from agent_framework.openai import OpenAIChatCompletionClient
 from dotenv import load_dotenv
 
 
@@ -63,7 +63,7 @@ class ProjectAnalysisAgent:
         # OPENAI_MODEL shared by everything else. Falls back to OPENAI_MODEL
         # if ANALYSIS_OPENAI_MODEL isn't set, so nothing breaks if it's
         # omitted from .env.   (Regular screens: unchanged.)
-        self.client = OpenAIChatClient(
+        self.client = OpenAIChatCompletionClient(
             model=os.getenv("ANALYSIS_OPENAI_MODEL", os.getenv("OPENAI_MODEL"))
         )
         self.instructions = Path(
@@ -85,7 +85,7 @@ class ProjectAnalysisAgent:
             try:
                 self._mm_agent = Agent(
                     name="ProjectAnalysisAgentMM",
-                    client=OpenAIChatClient(model=self._mm_model),
+                    client=OpenAIChatCompletionClient(model=self._mm_model),
                     instructions=self.instructions,
                 )
             except Exception as e:  # pragma: no cover
