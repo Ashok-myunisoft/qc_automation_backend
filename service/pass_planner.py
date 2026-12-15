@@ -163,7 +163,7 @@ def plan_passes(facts: dict) -> list[Pass]:
         out.append(Pass("list_behavior", "List behaviour", _THEMES["list_behavior"], needs=("behavior",), mutates=True,
                         order_group="read_only"))
     out.extend(plan_update_passes(facts))
-    if "delete" in buttons or beh.get("button_visibility") or beh.get("containers"):
+    if "delete" in buttons:
         out.append(Pass("delete", "Delete", _THEMES["delete"], needs=("delete",), mutates=True, order_group="delete"))
     logger.info("planned %d passes: %s", len(out), ", ".join(p.id + (f"[{p.extra.get('label')}]" if p.extra.get("label") else "") for p in out))
     return out
@@ -182,7 +182,7 @@ UPDATE_RULES = (
 
 def plan_update_passes(facts: dict) -> list[Pass]:
     buttons = [str(b).lower() for b in facts["buttons"]]
-    if not ("update" in buttons or "edit" in buttons):
+    if "update" not in buttons:
         return []
     edit = [f for f in facts["fields"] if value_gen.is_editable(f)]
     if not edit:

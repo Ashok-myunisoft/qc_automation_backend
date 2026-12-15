@@ -265,20 +265,38 @@ def _kind_from_tag(tag: str) -> str:
     return ""
 
 
+def _action_selectors(html: str) -> list[str]:
+    """Selectors on action elements, excluding field controls and decorative tags."""
+    out = []
+    for tag, attrs in _TAG_RE.findall(html):
+        low = tag.lower()
+        if low not in ("button", "a", "span", "div", "mat-icon") or _FCN_RE.search(attrs):
+            continue
+        if low != "button" and not re.search(r"\(click\)\s*=|\bhref\s*=|\brouterLink\s*=", attrs, re.I):
+            continue
+        match = _DATACY_RE.search(attrs)
+        if match and match.group(1) not in out:
+            out.append(match.group(1))
+    return out
+
+
 def rendered_from_html(source_files: list[dict], primary_dir: str) -> dict:
-    """{'controls': {name: tag}, 'buttons': [data-cy...], 'found': bool}  (HTML comments removed)"""
+    """Rendered controls and action selectors from the screen and its used templates."""
     controls: dict[str, str] = {}
     cy: list[str] = []
+    action_buttons: list[str] = []
     html_parts: list[str] = []
+    shared_templates: list[tuple[str, str]] = []
     seen_html = False
     for f in source_files or []:
         path = str(f.get("path", ""))
         if not path.endswith(".html") or path.startswith("[backend]"):
             continue
+        html = _COMMENT_RE.sub("", f.get("content") or "")
         if primary_dir and not path.startswith(primary_dir + "/"):
+            shared_templates.append((path, html))
             continue
         seen_html = True
-        html = _COMMENT_RE.sub("", f.get("content") or "")
         html_parts.append(html)
         for tag, attrs in _TAG_RE.findall(html):
             m = _FCN_RE.search(attrs)
@@ -289,7 +307,35 @@ def rendered_from_html(source_files: list[dict], primary_dir: str) -> dict:
         for v in _DATACY_RE.findall(html):
             if v not in cy:
                 cy.append(v)
-    return {"controls": controls, "buttons": cy, "found": seen_html and bool(controls), "html": "\n".join(html_parts)}
+        for value in _action_selectors(html):
+            if value not in action_buttons:
+                action_buttons.append(value)
+    # Imported component templates are fetched alongside the screen source.
+    # Include only templates whose custom element is used by this screen, so
+    # buttons in an unrelated imported component cannot become screen actions.
+    screen_html = "\n".join(html_parts)
+    used_tags = {re.sub(r"[^a-z0-9]", "", tag.lower()) for tag in re.findall(r"<([\w-]+)\b", screen_html)}
+    for path, html in shared_templates:
+        stem = path.rsplit("/", 1)[-1].split(".component.html", 1)[0]
+        stem = re.sub(r"[^a-z0-9]", "", stem.lower())
+        if not stem or not any(tag == stem or tag in ("gb" + stem, "app" + stem) for tag in used_tags):
+            continue
+        host_attrs = [attrs for tag, attrs in _TAG_RE.findall(screen_html)
+                      if re.sub(r"[^a-z0-9]", "", tag.lower()) in (stem, "gb" + stem, "app" + stem)]
+        disabled = {
+            name for name, input_name in (("AddNewForm", "IsAddNewButtonRequired"),
+                                          ("SaveForm", "IsSaveButtonRequired"),
+                                          ("UpdateForm", "IsSaveButtonRequired"),
+                                          ("DeleteForm", "IsDeleteButtonRequired"),
+                                          ("EditForm", "IsEditButtonRequired"))
+            if host_attrs and all(re.search(r"\[?" + input_name + r"\]?\s*=\s*['\"]false['\"]", attrs, re.I)
+                                  for attrs in host_attrs)
+        }
+        for value in _action_selectors(html):
+            if value not in action_buttons and value not in disabled:
+                action_buttons.append(value)
+    return {"controls": controls, "buttons": cy, "action_buttons": action_buttons,
+            "found": seen_html and bool(controls), "html": "\n".join(html_parts)}
 
 
 # --------------------------------------------------------------------------- 4. labels (i18n)
@@ -816,6 +862,7 @@ def build_screen_spec(src, resolved_dir: str, source_files: list[dict], source_t
         "formjson_path": path,
         "fields": fields,
         "buttons": rendered["buttons"],
+        "action_buttons": rendered["action_buttons"],
         "rendered_html_found": bool(rendered["found"]),
         "not_rendered": [f["name"] for f in fields if f["rendered"] is False],
         "labels_resolved": bool(i18n),

@@ -52,21 +52,20 @@ def _field(f: dict) -> dict:
     return out
 
 
-_ACTION_FROM_CY = (("addnew", "Add New"), ("save", "Save"), ("update", "Update"), ("edit", "Edit"), ("delete", "Delete"))
+_ACTION_FROM_CY = {"addnew": "Add New", "save": "Save", "update": "Update", "edit": "Edit", "delete": "Delete"}
 
 
 def _business_actions(spec: dict) -> list[dict]:
     seen, out = set(), []
-    for cy in spec.get("buttons") or []:
-        low = str(cy).lower()
-        for key, name in _ACTION_FROM_CY:
-            if key in low and name not in seen:
-                seen.add(name)
-                out.append({"action_name": name, "data_cy": str(cy),
-                            "automation_locator": {"strategy": "data_cy", "value": None, "verified": False}})
-    for name in ("Add New", "Save", "Update", "Delete"):  # product defaults: same ones the script builder assumes
-        if name not in seen:
-            out.append({"action_name": name, "automation_locator": {"strategy": "data_cy", "value": None, "verified": False}})
+    for cy in spec.get("action_buttons") or []:
+        # The general ``buttons`` list includes field controls. Only a
+        # clickable action element with an exact action selector counts.
+        match = re.fullmatch(r"(addnew|save|update|edit|delete)(?:form|button|btn)?", str(cy).lower())
+        name = _ACTION_FROM_CY.get(match.group(1)) if match else None
+        if name and name not in seen:
+            seen.add(name)
+            out.append({"action_name": name, "data_cy": str(cy),
+                        "automation_locator": {"strategy": "data_cy", "value": None, "verified": False}})
     return out
 
 
