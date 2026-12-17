@@ -27,7 +27,7 @@ from service.architecture_resolver import (
     build_new_path, ResolvedSource,
     resolve_existing_precise, resolve_module_screens_precise,
     resolve_source_screen_precise, resolve_source_module_screens_precise,
-    filter_tree_by_module,
+    resolve_source_screen_cross_module_exact, filter_tree_by_module,
 )
 from service.cypress_runner import run_cypress, CypressRunError, kill_process_tree
 from Agents.project_analyze_agent import ProjectAnalysisAgent
@@ -1999,6 +1999,8 @@ async def handle_generate(ws: WebSocket, session: dict, msg: dict):
     else:
         resolved_source = await resolve_source_screen_precise(filtered_src_tree, module, screen)
         if resolved_source is None:
+            resolved_source = resolve_source_screen_cross_module_exact(src_tree, module, screen)
+        if resolved_source is None:
             await send_log(ws, f"no source files found for '{module} / {screen}' in the source repo.", "danger")
             await send_status(ws, "not_found")
             return
@@ -2069,6 +2071,8 @@ async def handle_generate_decision(ws: WebSocket, session: dict, msg: dict):
             await send_log(ws, f"MM module detected — using shared materialmanagement component for {module} / {screen}.", "secondary")
         else:
             resolved_source = await resolve_source_screen_precise(filtered_src_tree, module, screen)
+            if resolved_source is None:
+                resolved_source = resolve_source_screen_cross_module_exact(src_tree, module, screen)
             if resolved_source is None:
                 await send_error(ws, f"no source files found for '{module} / {screen}' in the source repo.")
                 session.pop("pending_generate", None)
@@ -2912,6 +2916,8 @@ async def handle_auto_run(ws: WebSocket, session: dict, msg: dict):
                 else:
                     resolved_source = await resolve_source_screen_precise(filtered_src_tree, module, item_screen)
                     if resolved_source is None:
+                        resolved_source = resolve_source_screen_cross_module_exact(src_tree, module, item_screen)
+                    if resolved_source is None:
                         await send_log(ws, f"[{module}] no source files found for '{item_screen}' — skipping.", "danger")
                         continue
                     if resolved_source.ambiguous:
@@ -3118,6 +3124,8 @@ async def _deepen_source(session: dict, module: str, screen_name: str):
     if is_mm_module(module):
         return src, src_tree, None
     resolved_source = await resolve_source_screen_precise(filter_tree_by_module(src_tree, module), module, screen_name)
+    if resolved_source is None:
+        resolved_source = resolve_source_screen_cross_module_exact(src_tree, module, screen_name)
     return src, src_tree, resolved_source
 
 

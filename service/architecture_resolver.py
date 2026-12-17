@@ -304,6 +304,29 @@ def _group_by_dir(tree: list[str]) -> dict[str, list[str]]:
     return groups
 
 
+def resolve_source_screen_cross_module_exact(tree: list[str], module: str, screen: str) -> ResolvedSource | None:
+    """Use a unique exact component pair when a menu module imports another project's screen."""
+    wanted = _normalize(screen)
+    owner = _normalize(module)
+    matches = []
+    for directory, files in _group_by_dir(tree).items():
+        parts = directory.split("/")
+        if len(parts) < 4 or parts[0].lower() != "projects" or _normalize(parts[1]) == owner:
+            continue
+        if _normalize(parts[-1]) != wanted:
+            continue
+        stems = {filename.rsplit(".component.", 1)[0] for filename in files
+                 if filename.endswith((".component.ts", ".component.html"))}
+        if any(_normalize(stem) == wanted and
+               {f"{stem}.component.ts", f"{stem}.component.html"} <= set(files) for stem in stems):
+            matches.append((directory, files))
+    if len(matches) != 1:
+        return None
+    directory, files = matches[0]
+    return ResolvedSource(dir=directory, files=files, confidence=1.0,
+                          ambiguous=True, resolved_by="exact-cross-module")
+
+
 CROSS_MODULE_MARGIN = 0.15  # how much better the module-agnostic pick must
                              # score before we trust it over a module-scoped
                              # one — this is a deliberately high bar, since

@@ -66,6 +66,9 @@ def _business_actions(spec: dict) -> list[dict]:
             seen.add(name)
             out.append({"action_name": name, "data_cy": str(cy),
                         "automation_locator": {"strategy": "data_cy", "value": None, "verified": False}})
+    if spec.get("save_control_updates") and "Save" in seen and "Update" not in seen:
+        out.append({"action_name": "Update", "data_cy": "SaveForm",
+                    "automation_locator": {"strategy": "data_cy", "value": None, "verified": False}})
     return out
 
 

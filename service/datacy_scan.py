@@ -217,7 +217,7 @@ function dismissPopups({ quietMs = 1500, max = 15 } = {}) {
 // it is not there yet, open folders one by one until it appears. The folders that
 // lead to it are read back from the page order (the menu is a flat, depth-first
 // list) and saved, so the generated test can use the real path.
-const navState = { module: "", path: [], matchedBy: "exact", matchedName: "", alternatives: [], candidates: [], menuItems: [] };
+const navState = { module: "", moduleDataCy: "", path: [], pathDataCy: [], matchedBy: "exact", matchedName: "", alternatives: [], candidates: [], menuItems: [] };
 const NAV_RE = /^(.*)-(MenuFolder|MenuData)(\d+)$/;
 const squash = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
@@ -225,22 +225,30 @@ function navNodes(doc) {
   const out = [];
   doc.querySelectorAll('[data-cy*="-MenuFolder"], [data-cy*="-MenuData"]').forEach((el) => {
     const m = NAV_RE.exec(el.getAttribute("data-cy") || "");
-    if (m) out.push({ el: el, name: m[1], kind: m[2], depth: parseInt(m[3], 10) });
+    if (m) {
+      const label = (el.querySelector('.menu-item .menu-label, .menu-label')?.textContent || '').replace(/\s+/g, ' ').trim();
+      out.push({ el: el, name: m[1], label: label || m[1], dataCy: el.getAttribute('data-cy'),
+                 kind: m[2], depth: parseInt(m[3], 10) });
+    }
   });
   return out;
 }
 
 // folders first, the node itself last: ["SkillTaxonomy", "SkillDomain"]
-function pathTo(nodes, idx) {
-  const path = [nodes[idx].name];
+function pathNodes(nodes, idx) {
+  const path = [nodes[idx]];
   let depth = nodes[idx].depth;
   for (let i = idx - 1; i >= 0 && depth > 0; i--) {
     if (nodes[i].kind === "MenuFolder" && nodes[i].depth === depth - 1) {
-      path.unshift(nodes[i].name);
+      path.unshift(nodes[i]);
       depth -= 1;
     }
   }
   return path;
+}
+
+function pathTo(nodes, idx) {
+  return pathNodes(nodes, idx).map((n) => n.label);
 }
 
 // ---- similar-name search ---------------------------------------------------------
@@ -370,7 +378,6 @@ function clickNode(el) {
     .filter((_, item) => nodeIsReachable(item))
     .first()
     .scrollIntoView()
-    .should('be.visible')
     .click({ force: true });
   dismissPopups({ quietMs: 800 });   // a popup here would hide the menu / the form that is read next
 }
@@ -387,7 +394,7 @@ function findAndOpen(screen, hints, st) {
     // open its visible parent folder, then find it again on the next pass.
     const allHits = [];
     nodes.forEach((n, i) => {
-      if (n.kind === "MenuData" && squash(n.name) === want) allHits.push(i);
+      if (n.kind === "MenuData" && (squash(n.name) === want || squash(n.label) === want)) allHits.push(i);
     });
     const hits = allHits.filter((i) => nodeIsReachable(nodes[i].el));
     if (st.searchActive) {
@@ -403,8 +410,9 @@ function findAndOpen(screen, hints, st) {
       const best = hits.find((i) => hintKeys.every((h) => pathTo(nodes, i).map(squash).includes(h)));
       const idx = best === undefined ? hits[0] : best;
       navState.path = pathTo(nodes, idx);
+      navState.pathDataCy = pathNodes(nodes, idx).map((n) => n.dataCy);
       navState.matchedBy = "exact";
-      navState.matchedName = nodes[idx].name;
+      navState.matchedName = nodes[idx].label;
       clickNode(nodes[idx].el);
       return;
     }
@@ -452,7 +460,7 @@ function findAndOpen(screen, hints, st) {
       const items = [];
       nodes.forEach((n, i) => {
         if (n.kind === "MenuData" && nodeIsReachable(n.el)) {
-          items.push({ idx: i, name: n.name, text: (n.el.innerText || "").trim() });
+          items.push({ idx: i, name: n.label, text: (n.el.innerText || "").trim() });
         }
       });
       const ranked = rankMenu(items, screen, Cypress.env("SCAN_LABELS") || []);
@@ -460,10 +468,11 @@ function findAndOpen(screen, hints, st) {
       if (ranked.length > pick) {
         const chosen = nodes[ranked[pick].idx];
         navState.path = pathTo(nodes, ranked[pick].idx);
+        navState.pathDataCy = pathNodes(nodes, ranked[pick].idx).map((n) => n.dataCy);
         navState.matchedBy = "similar";
-        navState.matchedName = chosen.name;
-        navState.alternatives = ranked.slice(0, 5).map((r) => nodes[r.idx].name);
-        navState.candidates = ranked.slice(0, 5).map((r) => ({ name: nodes[r.idx].name, score: Math.round(r.score * 100) / 100 }));
+        navState.matchedName = chosen.label;
+        navState.alternatives = ranked.slice(0, 5).map((r) => nodes[r.idx].label);
+        navState.candidates = ranked.slice(0, 5).map((r) => ({ name: nodes[r.idx].label, score: Math.round(r.score * 100) / 100 }));
         navState.menuItems = items.map((i) => i.name).slice(0, 300);
         Cypress.log({ name: "menu", message: `no menu item is named "${screen}" - opening the most similar one: "${chosen.name}"` });
         clickNode(chosen.el);
@@ -492,6 +501,7 @@ Then("I open the screen {string} in the module {string} via {string}", (screen, 
   cy.get('[data-cy="ModuleList"] > .mat-icon').should('be.visible').and('not.be.disabled').dblclick()
   scanFind("-Module", module).then(($m) => {
     navState.module = String($m.attr("data-cy")).slice(0, -"-Module".length);
+    navState.moduleDataCy = String($m.attr("data-cy"));
     cy.wrap($m).children('.card-image').scrollIntoView().should('be.visible').click();
   });
   dismissPopups();   // popups after opening the module, before the menu is read
@@ -575,16 +585,17 @@ Then("I collect the data-cy attributes", () => {
     const elements = [];
     doc.querySelectorAll("[data-cy]").forEach((el) => {
       const dc = el.getAttribute("data-cy");
-      if (!dc || seen.has(dc)) return;
+      // Only rendered controls can verify a locator. Hidden templates may have
+      // the same data-cy and can appear earlier in the document.
+      if (!dc || seen.has(dc) || !nodeIsReachable(el)) return;
       seen.add(dc);
-      const rect = el.getBoundingClientRect();
       const inner = el.matches("input, textarea, select") ? el : el.querySelector("input, textarea, select");
       elements.push({
         data_cy: dc,
         tag: el.tagName.toLowerCase(),
         type: inner ? (inner.getAttribute("type") || inner.tagName.toLowerCase()) : "",
         label: labelFor(el),
-        visible: rect.width > 0 && rect.height > 0,
+        visible: true,
         interactive: !!inner || el.tagName === "BUTTON" || el.getAttribute("role") === "button",
         // a control the user cannot change, and what it shows (e.g. Employee Name filled in from the login)
         locked: !!(inner && (inner.disabled || inner.readOnly)) || !!el.closest(".mat-form-field-disabled, .mat-mdc-form-field-disabled"),
@@ -593,7 +604,8 @@ Then("I collect the data-cy attributes", () => {
     });
     cy.writeFile(Cypress.env("SCAN_OUT"), {
       url: doc.location.href, elements: elements,
-      navigation: { module: navState.module, path: navState.path, matched_by: navState.matchedBy,
+      navigation: { module: navState.module, module_data_cy: navState.moduleDataCy,
+                    path: navState.path, path_data_cy: navState.pathDataCy, matched_by: navState.matchedBy,
                     matched_name: navState.matchedName, alternatives: navState.alternatives,
                     candidates: navState.candidates, menu_items: navState.menuItems },
     });
@@ -937,6 +949,7 @@ def _apply_found_navigation(page: dict, scan: dict) -> str:
     if not module or not path:
         return ""
     names = [module] + path
+    observed_selectors = [str(found.get("module_data_cy") or "")] + [str(v or "") for v in found.get("path_data_cy") or []]
     if len(names) not in (2, 3):
         return (f"the real menu path has {len(names)} levels ({' > '.join(names)}); the test steps "
                 f"only support 2 or 3, so the navigation was left as it was.")
@@ -949,6 +962,8 @@ def _apply_found_navigation(page: dict, scan: dict) -> str:
             hop_type, dc = "menu_leaf", f"{name}-MenuData{len(names) - 2}"
         else:
             hop_type, dc = "menu_folder", f"{name}-MenuFolder{i - 1}"
+        if len(observed_selectors) == len(names) and observed_selectors[i]:
+            dc = observed_selectors[i]
         hops.append({
             "hop_label": name, "hop_type": hop_type, "data_cy": dc, "id": "Unknown",
             "preferred_locator": dc,
@@ -993,7 +1008,7 @@ def _scan_fit(project_analysis: dict, scan: dict) -> tuple[int, int]:
     """(fields of the analysis found on the scanned page, fields in the analysis). Read-only:
     used to check that a page opened by a SIMILAR menu name really is this screen."""
     page = _first_page(project_analysis)
-    groups = _group_by_base(scan.get("elements") or [])
+    groups = _group_by_base([e for e in scan.get("elements") or [] if e.get("visible")])
     total = found = 0
     for field, _is_loop in _iter_fields(page):
         total += 1
@@ -1028,7 +1043,7 @@ def merge_scan_into_analysis(project_analysis: dict, scan: dict) -> dict:
     """Writes real data-cy values from the scan into the analysis. Returns
     counts: confirmed / filled / corrected / still_unresolved (names) / extra."""
     page = _first_page(project_analysis)
-    elements = scan.get("elements") or []
+    elements = [e for e in scan.get("elements") or [] if e.get("visible")]
     groups = _group_by_base(elements)
     scanned_values = {str(e.get("data_cy")) for e in elements}
     used_groups: set[str] = set()
@@ -1167,6 +1182,8 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
 
     key = _cache_key(module, screen, nav, is_mm, _source_signature(source_files, project_analysis))
     scan = _load_cache(key)
+    if scan and _scan_fit(project_analysis, scan)[0] == 0:
+        scan = None  # an old scan of the menu or another page cannot verify this screen
     if scan:
         await say(f"data-cy scan: using saved scan from {str(scan.get('scanned_at', ''))[:16]} "
                   f"({len(scan.get('elements') or [])} element(s)).", "secondary")
@@ -1222,6 +1239,11 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
                     scan = None
                     reason = (f"no menu item is named '{screen}' and none of the closest ones looks like this screen - "
                               f"tried {', '.join(tried)}")
+            if scan is not None:
+                found, total = _scan_fit(project_analysis, scan)
+                if total and not found:
+                    scan = None
+                    reason = f"the menu opened, but none of this screen's {total} fields rendered on the page"
         if scan is None:
             cooldown = _int("SCAN_FAIL_COOLDOWN_MINUTES", 30)
             if cooldown > 0 and not str(reason).startswith(_BUSY_PREFIX):   # being busy is not the screen's fault

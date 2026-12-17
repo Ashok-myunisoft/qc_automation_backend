@@ -145,6 +145,20 @@ def actions_from_analysis(project_analysis: dict) -> dict[str, str]:
     return actions
 
 
+def navigation_from_analysis(project_analysis: dict) -> list[dict[str, str]]:
+    """Visible menu labels and their verified selectors, in path order."""
+    for page in _pages(project_analysis):
+        hops = page.get("navigation_path") or []
+        if not isinstance(hops, list):
+            continue
+        return [
+            {"label": str(h.get("hop_label") or ""), "dataCy": _verified_data_cy(h) or ""}
+            if isinstance(h, dict) else {"label": str(h), "dataCy": ""}
+            for h in hops
+        ]
+    return []
+
+
 # ---------------------------------------------------------------------------
 # the script
 # ---------------------------------------------------------------------------
@@ -277,6 +291,14 @@ __CONTROLS_END__
 __ACTIONS_BEGIN__
 const ACTIONS = __ACTIONS__;
 __ACTIONS_END__
+
+const NAV_HOPS = __NAV_HOPS__;
+function navDataCy(label, index, suffix) {
+  const hop = NAV_HOPS[index];
+  const squash = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return hop && squash(hop.label) === squash(label) && hop.dataCy
+    ? hop.dataCy : `${label}-${suffix}`;
+}
 
 // Finds a field's control by its verified data-cy. When a field is not in
 // CONTROLS the QC naming convention (<field><suffix>) is used instead.
@@ -469,20 +491,20 @@ function dismissPopups({ quietMs = 1500, max = 15 } = {}) {
 Then("I navigate through the following path {string} -> {string}", (module, screen) => {
   dismissPopups();                                  // popups left over from login
   cy.get('[data-cy="ModuleList"] > .mat-icon').should('be.visible').and('not.be.disabled').dblclick();
-  cy.get(`[data-cy="${module}-Module"] > .card-image`).scrollIntoView().should('be.visible').click();
+  cy.get(`[data-cy="${navDataCy(module, 0, 'Module')}"] > .card-image`).scrollIntoView().should('be.visible').click();
   dismissPopups();                                  // popups after opening the module
-  cy.get(`[data-cy="${screen}-MenuData0"] > .menu-item`).scrollIntoView().should('be.visible').click();
+  cy.get(`[data-cy="${navDataCy(screen, 1, 'MenuData0')}"] > .menu-item`).scrollIntoView().should('be.visible').click();
   dismissPopups();                                  // popups after opening the screen
 });
 
 Then("I navigate through the following path {string} -> {string} -> {string}", (module, menu, screen) => {
   dismissPopups();                                  // popups left over from login
   cy.get('[data-cy="ModuleList"] > .mat-icon').should('be.visible').and('not.be.disabled').dblclick();
-  cy.get(`[data-cy="${module}-Module"] > .card-image`).scrollIntoView().should('be.visible').click();
+  cy.get(`[data-cy="${navDataCy(module, 0, 'Module')}"] > .card-image`).scrollIntoView().should('be.visible').click();
   dismissPopups();                                  // popups after opening the module
-  cy.get(`[data-cy="${menu}-MenuFolder0"]`).scrollIntoView().should('be.visible').click({ force: true });
+  cy.get(`[data-cy="${navDataCy(menu, 1, 'MenuFolder0')}"]`).scrollIntoView().should('be.visible').click({ force: true });
   dismissPopups();                                  // popups after opening the menu folder
-  cy.get(`[data-cy="${screen}-MenuData1"] > .menu-item`).scrollIntoView().should('be.visible').click({ force: true });
+  cy.get(`[data-cy="${navDataCy(screen, 2, 'MenuData1')}"] > .menu-item`).scrollIntoView().should('be.visible').click({ force: true });
   dismissPopups();                                  // popups after opening the screen
 });
 
@@ -966,6 +988,7 @@ def build_script(project_analysis: dict) -> str:
     """The complete step-definition file for one screen."""
     controls = controls_from_analysis(project_analysis)
     actions = actions_from_analysis(project_analysis)
+    navigation = navigation_from_analysis(project_analysis)
     generated = (
         _GENERATED_BLOCK
         .replace("__MARKER__", SCRIPT_MARKER)
@@ -976,6 +999,7 @@ def build_script(project_analysis: dict) -> str:
         .replace("__DATE_FORMAT__", json.dumps(_date_format(project_analysis)))
         .replace("__CONTROLS__", json.dumps(controls, indent=2, ensure_ascii=False))
         .replace("__ACTIONS__", json.dumps(actions, indent=2, ensure_ascii=False))
+        .replace("__NAV_HOPS__", json.dumps(navigation, indent=2, ensure_ascii=False))
     )
     return _TEMPLATE_BLOCK.rstrip("\n") + "\n" + generated
 

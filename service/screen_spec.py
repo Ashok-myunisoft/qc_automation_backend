@@ -280,6 +280,20 @@ def _action_selectors(html: str) -> list[str]:
     return out
 
 
+def _save_control_updates_in_edit_mode(html: str) -> bool:
+    """The clickable SaveForm control explicitly changes to Update in edit mode."""
+    for tag, attrs in _TAG_RE.findall(html):
+        if tag.lower() not in ("button", "a", "span", "div"):
+            continue
+        match = _DATACY_RE.search(attrs)
+        if not match or match.group(1).lower() != "saveform":
+            continue
+        if re.search(r"\(click\)\s*=", attrs, re.I) and re.search(r"\bUpdate\b", attrs, re.I) \
+                and re.search(r"\bSave\b", attrs, re.I):
+            return True
+    return False
+
+
 def rendered_from_html(source_files: list[dict], primary_dir: str) -> dict:
     """Rendered controls and action selectors from the screen and its used templates."""
     controls: dict[str, str] = {}
@@ -288,6 +302,7 @@ def rendered_from_html(source_files: list[dict], primary_dir: str) -> dict:
     html_parts: list[str] = []
     shared_templates: list[tuple[str, str]] = []
     seen_html = False
+    save_control_updates = False
     for f in source_files or []:
         path = str(f.get("path", ""))
         if not path.endswith(".html") or path.startswith("[backend]"):
@@ -298,6 +313,7 @@ def rendered_from_html(source_files: list[dict], primary_dir: str) -> dict:
             continue
         seen_html = True
         html_parts.append(html)
+        save_control_updates = save_control_updates or _save_control_updates_in_edit_mode(html)
         for tag, attrs in _TAG_RE.findall(html):
             m = _FCN_RE.search(attrs)
             if m:
@@ -334,7 +350,9 @@ def rendered_from_html(source_files: list[dict], primary_dir: str) -> dict:
         for value in _action_selectors(html):
             if value not in action_buttons and value not in disabled:
                 action_buttons.append(value)
+        save_control_updates = save_control_updates or ("SaveForm" not in disabled and _save_control_updates_in_edit_mode(html))
     return {"controls": controls, "buttons": cy, "action_buttons": action_buttons,
+            "save_control_updates": save_control_updates,
             "found": seen_html and bool(controls), "html": "\n".join(html_parts)}
 
 
@@ -863,6 +881,7 @@ def build_screen_spec(src, resolved_dir: str, source_files: list[dict], source_t
         "fields": fields,
         "buttons": rendered["buttons"],
         "action_buttons": rendered["action_buttons"],
+        "save_control_updates": rendered["save_control_updates"],
         "rendered_html_found": bool(rendered["found"]),
         "not_rendered": [f["name"] for f in fields if f["rendered"] is False],
         "labels_resolved": bool(i18n),

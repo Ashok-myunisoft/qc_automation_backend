@@ -19,6 +19,7 @@ def _plan(html: str, shared_html: str = ""):
              "active": True, "required": True, "readonly": False},
         ],
         "buttons": rendered["buttons"], "action_buttons": rendered["action_buttons"],
+        "save_control_updates": rendered["save_control_updates"],
         "messages": {},
     }
     analysis = screen_facts.build_analysis_from_spec(
@@ -65,6 +66,17 @@ class ScreenActionTests(unittest.TestCase):
         )
         self.assertEqual([a["action_name"] for a in actions], ["Save", "Edit"])
         self.assertFalse(any(p.startswith("update_") for p in passes))
+
+    def test_edit_opens_form_whose_save_control_becomes_update(self):
+        actions, passes = _plan(
+            '<input formControlName="ItemName">'
+            '<span data-cy="SaveForm" (click)="Save()" '
+            '[title]="isEditMode() ? \'Update\' : \'Save\'">Save</span>'
+            '<button data-cy="EditForm" (click)="editItem()">Edit</button>',
+        )
+        self.assertEqual([a["action_name"] for a in actions], ["Save", "Edit", "Update"])
+        self.assertEqual(actions[-1]["data_cy"], "SaveForm")
+        self.assertTrue(any(p.startswith("update_") for p in passes))
 
     def test_list_and_visibility_do_not_imply_delete(self):
         actions, passes = _plan(
