@@ -9,6 +9,15 @@
       "jobwork": -1399999998,
       "subcontract": -1399999999
     },
+    "cross_module_menu_screens": {
+      "item party": {
+        "menu_id": -1499999007,
+        "class_id": null,
+        "modules": ["purchase", "sales", "inventory", "jobwork", "subcontract"],
+        "source": "dbo.MMENU (live query, 2026-12-18)",
+        "note": "Item Party is a master screen with its own component and formjson in the Inventory source project. MMENU has no BIZTRANSACTIONCLASSID; other modules can open this menu screen."
+      }
+    },
     "row_counts_confirmed": {
       "purchase": 17,
       "sales": 25,

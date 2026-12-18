@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -19,6 +20,8 @@ from service import source_screen_discovery
 logger = logging.getLogger(__name__)
 
 CACHE_SECONDS = 300
+SOURCE_CACHE_SECONDS = 7 * 24 * 60 * 60
+SOURCE_REFRESH_RETRY_SECONDS = 5 * 60
 _lock = threading.Lock()
 _async_lock: asyncio.Lock | None = None
 _cache: dict = {"at": 0.0, "data": None, "paths": {}}   # "paths": {(module, screen): feature file path}
@@ -122,6 +125,58 @@ _MM_MAPPING_PATH = Path(__file__).resolve().parent.parent / "config" / "mm_scree
 _source_cache: dict = {"at": 0.0, "data": None}
 _source_lock = threading.Lock()
 _source_async_lock: asyncio.Lock | None = None
+_source_refresh_task: asyncio.Task | None = None
+_source_retry_after = 0.0
+_SOURCE_CACHE_PATH = Path(__file__).resolve().parent.parent / "cache" / "source_repo_catalog.json"
+_SOURCE_CACHE_VERSION = 4
+
+
+def _source_identity() -> str:
+    return ":".join((
+        os.getenv("SOURCE_GITLAB_URL", "https://gitlab.com").strip().rstrip("/"),
+        os.getenv("SOURCE_GITLAB_PROJECT_ID", ""),
+        os.getenv("SOURCE_GITLAB_BRANCH", "main"),
+    ))
+
+
+def _load_source_cache() -> None:
+    """Restore the last source catalog after a backend restart."""
+    if _source_cache["data"] is not None:
+        return
+    try:
+        payload = json.loads(_SOURCE_CACHE_PATH.read_text(encoding="utf-8"))
+        data = payload.get("data")
+        if (payload.get("version") != _SOURCE_CACHE_VERSION or payload.get("source") != _source_identity()
+                or not isinstance(data, dict) or not isinstance(data.get("modules"), list)
+                or not isinstance(data.get("generated_at"), str)):
+            return
+        _source_cache["at"] = float(payload["at"])
+        _source_cache["data"] = data
+    except (OSError, ValueError, TypeError, KeyError):
+        return
+
+
+def _save_source_cache() -> None:
+    """Write a complete snapshot so readers never observe a partial catalog."""
+    try:
+        _SOURCE_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        temporary = _SOURCE_CACHE_PATH.with_suffix(".tmp")
+        temporary.write_text(json.dumps({
+            "version": _SOURCE_CACHE_VERSION, "source": _source_identity(),
+            "at": _source_cache["at"], "data": _source_cache["data"],
+        }, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(_SOURCE_CACHE_PATH)
+    except OSError as e:
+        logger.warning("could not persist source catalog: %s", e)
+
+
+def _source_snapshot() -> tuple[dict | None, bool]:
+    if _source_cache["data"] is None:
+        with _source_lock:
+            _load_source_cache()
+    data = _source_cache["data"]
+    stale = time.time() - _source_cache["at"] >= SOURCE_CACHE_SECONDS
+    return data, stale
 
 
 def _humanize(folder: str) -> str:
@@ -142,7 +197,15 @@ def _mm_modules() -> dict[str, list[str]]:
     for key, screens in data.items():
         if key.startswith("_") or not isinstance(screens, dict):
             continue
-        out[key.strip().capitalize()] = sorted({_humanize(n) for n in screens}, key=str.lower)
+        names: dict[str, str] = {}
+        for name in screens:
+            normalized = source_screen_discovery.normalize(name)
+            label = _humanize(name)
+            # The mapping can contain spelling aliases for one class, such as
+            # "purchaseorder" and "purchase order". Show one picker entry.
+            if normalized not in names or label.count(" ") > names[normalized].count(" "):
+                names[normalized] = label
+        out[key.strip().capitalize()] = sorted(names.values(), key=str.lower)
     return out
 
 
@@ -159,6 +222,14 @@ def build_source_catalog(tree: list[str], qc_modules: list[dict] | None = None,
         qc_module_label[mk] = m["module"]
         for sc in m.get("screens") or []:
             qc_screen_label[(mk, re.sub(r"[^a-z0-9]", "", sc.lower()))] = sc
+
+    # The host keeps its user-facing module labels in icon filenames. Reuse
+    # those labels when they match a source project exactly after normalization.
+    icon_labels: dict[str, str] = {}
+    for path in tree:
+        if path.startswith("projects/gbhost/public/moduleicons/") and path.lower().endswith((".svg", ".png")):
+            label = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+            icon_labels.setdefault(source_screen_discovery.normalize(label), label)
 
     files_by_dir: dict[str, set[str]] = {}
     for path in tree:
@@ -186,7 +257,7 @@ def build_source_catalog(tree: list[str], qc_modules: list[dict] | None = None,
         mkey = _normalize_module_text(m.group(1))
         if not mkey or mkey in mm_keys:             # MM modules are taken from the mapping instead
             continue
-        labels.setdefault(mkey, qc_module_label.get(mkey)
+        labels.setdefault(mkey, qc_module_label.get(mkey) or icon_labels.get(mkey)
                           or source_screen_discovery.SOURCE_PROJECT_LABELS.get(mkey)
                           or _humanize(module_label(m.group(1))))
         skey = re.sub(r"[^a-z0-9]", "", rest[-1].lower())
@@ -214,39 +285,95 @@ def build_source_catalog(tree: list[str], qc_modules: list[dict] | None = None,
     result = [{"module": labels[k], "screens": sorted(v.values(), key=str.lower)} for k, v in modules.items() if v]
     for label, screens in mm.items():
         mkey = _normalize_module_text(label)
-        result.append({"module": qc_module_label.get(mkey, label), "screens": screens})
+        result.append({"module": qc_module_label.get(mkey) or icon_labels.get(mkey, label), "screens": list(screens)})
+    # A menu may expose a master owned by another source project. Include it
+    # only while its declared component pair exists in this source tree.
+    try:
+        with open(_MM_MAPPING_PATH, "r", encoding="utf-8") as f:
+            menu_screens = json.load(f).get("_meta", {}).get("cross_module_menu_screens", {})
+    except (OSError, ValueError):
+        menu_screens = {}
+    paths = set(tree)
+    for name, info in menu_screens.items():
+        wanted = source_screen_discovery.normalize(name)
+        component_found = any(
+            path.endswith(".component.ts")
+            and source_screen_discovery.normalize(path.rsplit("/", 1)[-1].removesuffix(".component.ts")) == wanted
+            and path.removesuffix(".ts") + ".html" in paths
+            for path in paths
+        )
+        if not component_found:
+            continue
+        for module in info.get("modules") or []:
+            target = next((item for item in result if _normalize_module_text(item["module"]) == _normalize_module_text(module)), None)
+            if target and _humanize(name) not in target["screens"]:
+                target["screens"].append(_humanize(name))
+                target["screens"].sort(key=str.lower)
     result.sort(key=lambda r: r["module"].lower())
     return result
 
 
 def get_source_catalog(gl_factory: Callable, force: bool = False) -> dict:
-    """Same shape as get_catalog(), read from the source repo. Raises on a GitLab failure."""
+    """Read source modules and screens, retaining the last good snapshot on errors."""
     with _source_lock:
+        _load_source_cache()
         now = time.time()
-        if not force and _source_cache["data"] is not None and now - _source_cache["at"] < CACHE_SECONDS:
+        if not force and _source_cache["data"] is not None and now - _source_cache["at"] < SOURCE_CACHE_SECONDS:
             return {**_source_cache["data"], "cached": True}
-        gl = gl_factory()
-        tree = gl.get_repo_tree(force_refresh=force)   # the shared source instance keeps its tree for an hour
-        qc_data = _cache["data"]                   # only reuse the QC names if that list is already cached
-        registry_text = None
-        if source_screen_discovery.REGISTRY_PATH in tree:
-            try:
-                registry_text = gl.fetch_file(source_screen_discovery.REGISTRY_PATH)
-            except Exception:
-                logger.exception("source catalog registry could not be read")
-        data = {
-            "modules": build_source_catalog(tree, qc_data["modules"] if qc_data else None, registry_text),
-            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }
-        _source_cache["at"], _source_cache["data"] = now, data
+        try:
+            gl = gl_factory()
+            tree = gl.get_repo_tree(force_refresh=force)
+            registry_text = None
+            if source_screen_discovery.REGISTRY_PATH in tree:
+                try:
+                    registry_text = gl.fetch_file(source_screen_discovery.REGISTRY_PATH)
+                except Exception:
+                    logger.exception("source catalog registry could not be read")
+            data = {
+                "modules": build_source_catalog(tree, registry_text=registry_text),
+                "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            if not data["modules"]:
+                raise ValueError("source repository returned no modules")
+        except Exception as e:
+            if _source_cache["data"] is None:
+                raise
+            logger.warning("source catalog refresh failed; serving saved catalog: %s", e)
+            return {**_source_cache["data"], "cached": True, "stale": True, "refresh_error": str(e)}
+        _source_cache["at"], _source_cache["data"] = time.time(), data
+        _save_source_cache()
         logger.info("source catalog: %d module(s), %d screen(s)", len(data["modules"]),
                     sum(len(m["screens"]) for m in data["modules"]))
-        return {**data, "cached": False}
+        return {**data, "cached": False, "stale": False}
 
 
 async def get_source_catalog_async(gl_factory: Callable, force: bool = False) -> dict:
-    global _source_async_lock
+    global _source_async_lock, _source_refresh_task
     if _source_async_lock is None:
         _source_async_lock = asyncio.Lock()
     async with _source_async_lock:
+        saved, stale = _source_snapshot()
+        if saved is not None and not force:
+            if (stale and time.time() >= _source_retry_after
+                    and (_source_refresh_task is None or _source_refresh_task.done())):
+                _source_refresh_task = asyncio.create_task(asyncio.to_thread(get_source_catalog, gl_factory, True))
+                _source_refresh_task.add_done_callback(_log_source_refresh)
+            return {**saved, "cached": True, "stale": stale,
+                    "refreshing": bool(stale and _source_refresh_task and not _source_refresh_task.done())}
+        if force and _source_refresh_task is not None and not _source_refresh_task.done():
+            return await _source_refresh_task
         return await asyncio.to_thread(get_source_catalog, gl_factory, force)
+
+
+def _log_source_refresh(task: asyncio.Task) -> None:
+    global _source_retry_after
+    try:
+        result = task.result()
+        if result.get("refresh_error"):
+            _source_retry_after = time.time() + SOURCE_REFRESH_RETRY_SECONDS
+            logger.warning("background source catalog refresh failed: %s", result["refresh_error"])
+        else:
+            _source_retry_after = 0.0
+    except Exception:
+        _source_retry_after = time.time() + SOURCE_REFRESH_RETRY_SECONDS
+        logger.exception("background source catalog refresh failed")

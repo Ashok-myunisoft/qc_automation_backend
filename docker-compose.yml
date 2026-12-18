@@ -7,6 +7,8 @@ services:
       - .env
     ports:
       - "8053:8053"
+    volumes:
+      - ./cache:/app/cache
     # Cypress/Chrome can exceed Docker's default shared-memory allocation.
     shm_size: 2gb
     # Reaps browser subprocesses launched by Cypress.
