@@ -42,6 +42,11 @@ def get_biz_transaction_class_id(module: str, screen_name: str) -> int | None:
         return None
 
     key = screen_name.lower().strip()
+    if key in module_map and module_map[key] is None:
+        # Some shared MM masters are menu-driven and have no transaction
+        # ClassId. They still need to appear in the catalog, but their shared
+        # HTML must remain unfiltered; live navigation resolves the menu name.
+        return None
     class_id = module_map.get(key)
     if class_id is None:
         logger.warning(
@@ -50,6 +55,17 @@ def get_biz_transaction_class_id(module: str, screen_name: str) -> int | None:
             module, screen_name,
         )
     return class_id
+
+
+def is_mm_transaction_screen(module: str, screen_name: str) -> bool:
+    """Use the shared MM component only for a confirmed transaction class."""
+    if not is_mm_module(module):
+        return False
+    mapping = _load_mm_mapping()
+    key = screen_name.lower().strip()
+    if key in mapping.get("_meta", {}).get("cross_module_menu_screens", {}):
+        return False
+    return get_biz_transaction_class_id(module, screen_name) is not None
 
 # Max backend files to fetch per screen — keeps context budget safe
 _MAX_BACKEND_FILES = 5

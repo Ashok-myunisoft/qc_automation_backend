@@ -19,7 +19,7 @@ from service.roles_service import router as roles_router
 from service import screen_history, source_tracking, support_service, console_service, announcement_service
 from service.gitlab_service import GitLabService
 from service.backend_context import (
-    is_mm_module, fetch_mm_source_context, fetch_backend_context, MM_MAX_SOURCE_CHARS,
+    is_mm_module, is_mm_transaction_screen, fetch_mm_source_context, fetch_backend_context, MM_MAX_SOURCE_CHARS,
     fit_backend_files_to_budget,  # mmfix
 )
 from service.mm_test_data import find_mm_test_data  # mmfix2
@@ -1330,7 +1330,7 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
         _requirements = (_requirements + "\n\n" if _requirements else "") + deepen
     # Detect MM module screens — these 5 modules share one component file.
     # Skip ArchitectureAgent folder lookup and fetch the 4 fixed files directly.
-    is_mm_screen = is_mm_module(module)
+    is_mm_screen = is_mm_transaction_screen(module, screen_name)
     try:
         await send_log(ws, f"{tag}fetching source files...", "secondary")
         # GitLab file reads are synchronous. Keep them off the WebSocket event
@@ -1805,11 +1805,14 @@ async def handle_generate(ws: WebSocket, session: dict, msg: dict):
     # MM modules share one component — skip ArchitectureAgent folder lookup.
     # resolved_source is unused for these; _generate_one_screen detects the
     # module and fetches the 4 fixed files directly via fetch_mm_source_context.
-    if is_mm_module(module):
+    if is_mm_transaction_screen(module, screen):
         resolved_source = None
         await send_log(ws, f"MM module detected — using shared materialmanagement component for {module} / {screen}.", "secondary")
     else:
-        resolved_source = await resolve_source_screen_precise(filtered_src_tree, module, screen)
+        resolved_source = (resolve_source_screen_cross_module_exact(src_tree, module, screen)
+                           if is_mm_module(module) else None)
+        if resolved_source is None:
+            resolved_source = await resolve_source_screen_precise(filtered_src_tree, module, screen)
         if resolved_source is None:
             resolved_source = resolve_source_screen_cross_module_exact(src_tree, module, screen)
         if resolved_source is None:
@@ -1878,11 +1881,14 @@ async def handle_generate_decision(ws: WebSocket, session: dict, msg: dict):
 
         await send_log(ws, f"scanned {len(src_tree)} source files — looking for {module} / {screen}...", "secondary")
         filtered_src_tree = filter_tree_by_module(src_tree, module)
-        if is_mm_module(module):
+        if is_mm_transaction_screen(module, screen):
             resolved_source = None
             await send_log(ws, f"MM module detected — using shared materialmanagement component for {module} / {screen}.", "secondary")
         else:
-            resolved_source = await resolve_source_screen_precise(filtered_src_tree, module, screen)
+            resolved_source = (resolve_source_screen_cross_module_exact(src_tree, module, screen)
+                               if is_mm_module(module) else None)
+            if resolved_source is None:
+                resolved_source = await resolve_source_screen_precise(filtered_src_tree, module, screen)
             if resolved_source is None:
                 resolved_source = resolve_source_screen_cross_module_exact(src_tree, module, screen)
             if resolved_source is None:
@@ -2722,11 +2728,14 @@ async def handle_auto_run(ws: WebSocket, session: dict, msg: dict):
             filtered_src_tree = filter_tree_by_module(src_tree, module)
 
             if item_screen:
-                if is_mm_module(module):
+                if is_mm_transaction_screen(module, item_screen):
                     resolved_source = None
                     await send_log(ws, f"[{module}] MM module detected — using shared materialmanagement component.", "secondary")
                 else:
-                    resolved_source = await resolve_source_screen_precise(filtered_src_tree, module, item_screen)
+                    resolved_source = (resolve_source_screen_cross_module_exact(src_tree, module, item_screen)
+                                       if is_mm_module(module) else None)
+                    if resolved_source is None:
+                        resolved_source = await resolve_source_screen_precise(filtered_src_tree, module, item_screen)
                     if resolved_source is None:
                         resolved_source = resolve_source_screen_cross_module_exact(src_tree, module, item_screen)
                     if resolved_source is None:
@@ -2933,9 +2942,12 @@ async def _deepen_source(session: dict, module: str, screen_name: str):
         src = await asyncio.to_thread(_source_gitlab_service)
         src_tree = await asyncio.to_thread(src.get_repo_tree)
         session["src_cache"] = {"at": time.monotonic(), "src": src, "tree": src_tree}
-    if is_mm_module(module):
+    if is_mm_transaction_screen(module, screen_name):
         return src, src_tree, None
-    resolved_source = await resolve_source_screen_precise(filter_tree_by_module(src_tree, module), module, screen_name)
+    resolved_source = (resolve_source_screen_cross_module_exact(src_tree, module, screen_name)
+                       if is_mm_module(module) else None)
+    if resolved_source is None:
+        resolved_source = await resolve_source_screen_precise(filter_tree_by_module(src_tree, module), module, screen_name)
     if resolved_source is None:
         resolved_source = resolve_source_screen_cross_module_exact(src_tree, module, screen_name)
     return src, src_tree, resolved_source
@@ -2954,7 +2966,7 @@ async def _deepen_holder(ws: WebSocket, session: dict, holder: dict, label: str,
         raise
     except Exception as e:
         return None, f"could not read the source repository ({e})"
-    if not is_mm_module(module) and resolved_source is None:
+    if not is_mm_transaction_screen(module, screen_name) and resolved_source is None:
         return None, f"no source files found for '{module} / {screen_name}' in the source repo"
     directive = refine_engine.deepen_directive(holder["feature"], focus_text)
     default_request = f"Generate Cypress tests for the {screen_name} screen in the {module} module."
