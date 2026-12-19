@@ -32,7 +32,6 @@ from service.architecture_resolver import (
 from service.cypress_runner import run_cypress, CypressRunError, kill_process_tree
 from Agents.project_analyze_agent import ProjectAnalysisAgent
 from Agents.formjson_locator_agent import FormJsonLocatorAgent
-from Agents.shared_component_locator_agent import SharedComponentLocatorAgent
 from Agents.test_case_agent import TestCaseAgent
 from Agents.script_generate_agent import ScriptGenerateAgent
 from Agents.validate_agent import ValidateAgent
@@ -94,7 +93,6 @@ app.add_middleware(
 
 project_analysis_agent = ProjectAnalysisAgent()
 formjson_locator_agent = FormJsonLocatorAgent()
-shared_component_locator_agent = SharedComponentLocatorAgent()
 test_case_agent        = TestCaseAgent()
 script_generate_agent  = ScriptGenerateAgent()
 validate_agent         = ValidateAgent()
@@ -144,40 +142,6 @@ def _backend_gitlab_service() -> GitLabService:
 _IMPORT_RE = re.compile(r"""from\s+['"]([^'"]+)['"]""")
 _CUSTOM_COMPONENT_RE = re.compile(r"<\s*(gb-[a-zA-Z0-9-]+)\b", re.IGNORECASE)
 _DATA_CY_BINDING_RE = re.compile(r"(?:\[attr\.data-cy\]|\[data-cy\]|data-cy)\b", re.IGNORECASE)
-_CUSTOM_OPENING_TAG_RE = re.compile(
-    r"<\s*(gb-[a-zA-Z0-9-]+)\b(?P<attributes>[^>]*)>",
-    re.IGNORECASE | re.DOTALL,
-)
-# Static form-control values are safe to resolve. Dynamic bindings are not:
-# their rendered selector cannot be proven from the template alone.
-_STATIC_FORM_CONTROL_RE = re.compile(
-    r"\bformControlName\s*=\s*['\"](?P<name>[A-Za-z_][A-Za-z0-9_]*)['\"]",
-    re.IGNORECASE,
-)
-# Supported source constructions include:
-#   formControlName + '-PickList'
-#   this.formControlName + "-ComboBox"
-#   `${formControlName}-PickList`
-_DATA_CY_CONCAT_SUFFIX_RE = re.compile(
-    r"(?:this\.)?(?:formControlName|controlName)\s*\+\s*['\"](?P<suffix>-[A-Za-z0-9_-]+)['\"]",
-    re.IGNORECASE,
-)
-# Shared Angular controls commonly receive their runtime control name through
-# ``Field.Name`` or ``gbName`` instead of exposing ``formControlName`` in the
-# component template. Examples proven in the shared sources are:
-#   (Field()?.Name || gbName) + '-ComboBox'
-#   RemoveSpace(Field.Name || 'ProvideName') + '-PickList'
-# The screen's static formControlName supplies that runtime name, while this
-# pattern supplies the verified suffix. Neither part is screen-specific.
-_DATA_CY_FIELD_NAME_SUFFIX_RE = re.compile(
-    r"(?:Field\(\)\?\.Name|Field\.Name|gbName)(?:\s*\|\|\s*[^)]*)?\s*\)?\s*\+\s*['\"](?P<suffix>-[A-Za-z0-9_-]+)['\"]",
-    re.IGNORECASE,
-)
-_DATA_CY_TEMPLATE_SUFFIX_RE = re.compile(
-    r"`\$\{(?:this\.)?(?:formControlName|controlName)\}(?P<suffix>-[A-Za-z0-9_-]+)`",
-    re.IGNORECASE,
-)
-
 _MAX_IMPORT_DEPTH = 1
 _MAX_EXTRA_FILES = 15
 # A module can import many services and directives. For the one additional
@@ -696,144 +660,6 @@ def _build_locator_map(project_analysis: dict) -> dict[str, str]:
                         locator_map.setdefault(fallback_name, locator)
 
     return locator_map
-
-
-def _add_missing_locator_fallbacks(locator_map: dict[str, str], fallbacks: dict[str, str]) -> None:
-    """Add direct-source fallback values without replacing agent evidence."""
-    for name, locator in fallbacks.items():
-        locator_map.setdefault(name, locator)
-
-
-def _unresolved_shared_fields(project_analysis: dict) -> list[dict]:
-    """Return custom fields whose main analysis has no verified locator."""
-    unresolved: list[dict] = []
-    for module in project_analysis.get("modules") or []:
-        for page in module.get("pages") or []:
-            for form in page.get("forms") or []:
-                for field in form.get("fields") or []:
-                    if not isinstance(field, dict):
-                        continue
-                    kind = field.get("component_kind") or ""
-                    locator = field.get("automation_locator") or {}
-                    if kind.startswith("gb-") and not locator.get("verified"):
-                        unresolved.append(field)
-    return unresolved
-
-
-def _build_shared_locator_context(project_context: dict, unresolved_fields: list[dict]) -> dict:
-    """Narrow a retry to the primary markup and matching shared templates."""
-    primary_dir = (project_context.get("primary_dir") or "").rstrip("/") + "/"
-    tags = {field.get("component_kind", "").lower() for field in unresolved_fields}
-    keywords: set[str] = set()
-    for tag in tags:
-        keywords.update(_component_keywords_from_screen_html([f"<{tag}>"]))
-
-    source_files = []
-    for source_file in project_context.get("source_files") or []:
-        path = source_file.get("path", "")
-        if (
-            path.startswith(primary_dir)
-            or (path.endswith(".html") and _component_path_matches_keywords(path, keywords))
-        ):
-            source_files.append({
-                "path": path,
-                "content": source_file.get("content", ""),
-            })
-
-    return {
-        "primary_dir": project_context.get("primary_dir"),
-        "unresolved_controls": [
-            {
-                "control_name": field.get("control_name"),
-                "component_kind": field.get("component_kind"),
-                "component_category": field.get("component_category"),
-                "label": field.get("label"),
-            }
-            for field in unresolved_fields
-        ],
-        "source_files": source_files,
-    }
-
-
-def _merge_shared_locator_results(project_analysis: dict, resolution: dict) -> int:
-    """Merge only verified data-cy results into their matching unresolved fields."""
-    resolved_by_name = {
-        item.get("control_name"): item
-        for item in resolution.get("resolved_fields") or []
-        if isinstance(item, dict)
-        and isinstance(item.get("automation_locator"), dict)
-        and item["automation_locator"].get("verified") is True
-        and item["automation_locator"].get("strategy") == "data_cy"
-        and item["automation_locator"].get("value")
-    }
-    merged = 0
-    for field in _unresolved_shared_fields(project_analysis):
-        result = resolved_by_name.get(field.get("control_name"))
-        if not result:
-            continue
-        locator = result["automation_locator"]
-        field["data_cy"] = locator["value"]
-        field["preferred_locator"] = locator["value"]
-        field["automation_locator"] = locator
-        field["automation_interaction"] = result.get(
-            "automation_interaction", field.get("automation_interaction", {})
-        )
-        field["source_evidence"] = result.get("source_evidence", [])
-        field["resolution_trace"] = "Resolved by shared-component locator analysis"
-        merged += 1
-    return merged
-
-
-def _build_shared_component_locator_map(project_context: dict) -> dict[str, str]:
-    """Return source-proven custom-control ``name -> data-cy`` mappings.
-
-    This supplements, rather than replaces, the analysis-agent locator map.
-    It reads each screen control's static ``formControlName`` and joins it to
-    the data-cy suffix construction found in the fetched implementation of
-    that control's shared component. A mapping is emitted only if exactly one
-    suffix is evidenced for the component; missing or ambiguous source stays
-    unresolved so the generator never receives a guessed selector.
-    """
-    files = project_context.get("source_files", []) or []
-    primary_dir = (project_context.get("primary_dir") or "").rstrip("/") + "/"
-    controls_by_tag: dict[str, set[str]] = {}
-
-    for source_file in files:
-        path = source_file.get("path", "")
-        content = source_file.get("content", "") or ""
-        if not path.startswith(primary_dir) or not path.endswith(".html"):
-            continue
-        for match in _CUSTOM_OPENING_TAG_RE.finditer(content):
-            control = _STATIC_FORM_CONTROL_RE.search(match.group("attributes"))
-            if control:
-                controls_by_tag.setdefault(match.group(1).lower(), set()).add(control.group("name"))
-
-    resolved: dict[str, str] = {}
-    for tag, control_names in controls_by_tag.items():
-        keywords = _component_keywords_from_screen_html([f"<{tag}>"])
-        suffixes: set[str] = set()
-        for source_file in files:
-            path = source_file.get("path", "")
-            content = source_file.get("content", "") or ""
-            # Relevant shared templates are fetched by
-            # _fetch_source_project_context. Restricting the scan to their
-            # component-like paths avoids applying an unrelated rule.
-            if path.startswith(primary_dir) or not _component_path_matches_keywords(path, keywords):
-                continue
-            suffixes.update(m.group("suffix") for m in _DATA_CY_CONCAT_SUFFIX_RE.finditer(content))
-            suffixes.update(m.group("suffix") for m in _DATA_CY_FIELD_NAME_SUFFIX_RE.finditer(content))
-            suffixes.update(m.group("suffix") for m in _DATA_CY_TEMPLATE_SUFFIX_RE.finditer(content))
-
-        if len(suffixes) == 1:
-            suffix = next(iter(suffixes))
-            resolved.update({name: f"{name}{suffix}" for name in control_names})
-        elif suffixes:
-            logger.warning(
-                "shared selector resolver skipped %s: ambiguous data-cy suffixes %s",
-                tag, sorted(suffixes),
-            )
-
-    return resolved
 
 
 def _build_automation_contract(project_analysis: dict) -> dict:
@@ -1642,21 +1468,6 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             project_analysis = await project_analysis_agent.analyze(
                 project_context=project_context, user_request=user_request,
             )
-            unresolved_shared_fields = _unresolved_shared_fields(project_analysis)
-            if unresolved_shared_fields:
-                await send_log(
-                    ws,
-                    f"{tag}resolving {len(unresolved_shared_fields)} unresolved shared control(s)...",
-                    "secondary",
-                )
-                shared_resolution = await shared_component_locator_agent.resolve(
-                    _build_shared_locator_context(project_context, unresolved_shared_fields)
-                )
-                merged_count = _merge_shared_locator_results(project_analysis, shared_resolution)
-                logger.info(
-                    "%sshared-component locator resolution merged %d/%d field(s): %s",
-                    tag, merged_count, len(unresolved_shared_fields), shared_resolution,
-                )
         # datacyscan: read the real data-cy values from the running app (normal
         # AND MM screens) and merge them into the analysis. Best-effort: any
         # problem is logged as one line and generation continues as before.
@@ -1865,9 +1676,7 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             await send_log(ws, f"{tag}code-built script failed - falling back to the script agent...", "muted")
         if not script_locked:
             locator_map = _build_locator_map(project_analysis)
-            shared_component_locators = _build_shared_component_locator_map(project_context)
-            _add_missing_locator_fallbacks(locator_map, shared_component_locators)
-            await send_log(ws, f"{tag}running script generate agent ({len(locator_map)} known locator(s), {len(shared_component_locators)} resolved from shared component source)...", "secondary")
+            await send_log(ws, f"{tag}running script generate agent ({len(locator_map)} known locator(s))...", "secondary")
             generated_script = await script_generate_agent.generate_script(
                 test_cases=test_cases,
                 locator_map=locator_map,
