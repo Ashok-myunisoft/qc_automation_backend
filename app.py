@@ -3174,8 +3174,8 @@ async def handle_refine_undo(ws: WebSocket, session: dict, msg: dict):
 
 
 # ----------------------------------------------------------------------
-# CATALOG — live module -> screens list (cached ~5 minutes): from the QC repo (kind "qc", screens that already
-# have tests) or from the SOURCE repo (kind "source", every screen that can be generated).
+# CATALOG — QC tests are cached in memory for 5 minutes. Source component screens are
+# saved for 7 days and served immediately while an expired list refreshes.
 #   websocket: {"action": "list_catalog", "refresh": false, "kind": "qc" | "source"}   (kind defaults to "qc")
 #   reply:     {"type": "catalog", "kind": "qc" | "source", "modules": [{"module": "Skill Management", "screens": ["Skill Domain", ...]}],
 #               "generated_at": "<iso>", "cached": true|false}   (on failure: modules [] plus "error")
