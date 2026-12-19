@@ -526,9 +526,13 @@ def sync_spec_with_analysis(spec: dict, project_analysis: dict) -> dict:
     """After the data-cy scan: a field is on the page when the scan resolved it. Only applied when the scan
     clearly worked (it resolved at least one field), exactly like the scan's own "not on the page" rule."""
     fields = []
+    sections = []
+    scanned_tabs = set()
     try:
         for module in project_analysis.get("modules") or []:
             for page in module.get("pages") or []:
+                sections.extend(s for s in page.get("screen_sections") or [] if isinstance(s, dict))
+                scanned_tabs.update(_n(label) for label in page.get("live_scanned_tabs") or [])
                 for form in page.get("forms") or []:
                     fields += [x for x in form.get("fields") or [] if isinstance(x, dict)]
     except Exception:
@@ -543,11 +547,21 @@ def sync_spec_with_analysis(spec: dict, project_analysis: dict) -> dict:
     stats = {"scan_worked": scan_worked, "on_page": [], "not_on_page": []}
     if not scan_worked:
         return stats
+    unscanned_tab_fields = {
+        _n(name)
+        for section in sections
+        if section.get("activation_required") and _n(section.get("section_label")) not in scanned_tabs
+        for name in section.get("contains_control_names") or []
+    }
     for f in spec["fields"]:
         if not f.get("candidate"):
             continue
         a = by_name.get(_n(f["name"]))
         if a is None:
+            continue
+        # A field in a tab the scanner never opened is still a source-backed
+        # candidate. A successful scan of the default tab cannot disprove it.
+        if not resolved(a) and _n(f["name"]) in unscanned_tab_fields:
             continue
         f["active"] = resolved(a)
         f["alternate_of"] = "" if f["active"] else f.get("alternate_of", "")

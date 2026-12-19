@@ -62,7 +62,8 @@ def _source_block(project_context: dict, budget: int) -> str:
 def _datacy_table(facts: dict) -> str:
     lines = ["VERIFIED DATA-CY (from the live app scan; use the base name as the field name in steps):"]
     for base, c in facts["controls"].items():
-        lines.append(f"- {base}: data-cy={c['dataCy']} kind={c['kind']}")
+        lines.append(f"- {base}: data-cy={c['dataCy']} kind={c['kind']}"
+                     + (f" tab={c['tab']}" if c.get("tab") else ""))
     if len(lines) == 1:
         lines.append("- none verified: use the field names from the spec")
     return "\n".join(lines)
