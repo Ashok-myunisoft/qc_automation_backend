@@ -383,7 +383,6 @@ function clickNode(el) {
 }
 
 function findAndOpen(screen, hints, st) {
-  const want = squash(screen);
   const hintKeys = hints.map(squash);
   // Module data calls can show a dialog after the first quiet period. It makes
   // app-root aria-hidden and causes every menu node to look unavailable.
@@ -392,9 +391,10 @@ function findAndOpen(screen, hints, st) {
     const nodes = navNodes($body[0].ownerDocument);
     // Hidden child entries remain in the DOM.  Never click one directly: first
     // open its visible parent folder, then find it again on the next pass.
+    const targetNames = [screen].concat(Cypress.env("SCAN_LABELS") || []).map(squash).filter(Boolean);
     const allHits = [];
     nodes.forEach((n, i) => {
-      if (n.kind === "MenuData" && (squash(n.name) === want || squash(n.label) === want)) allHits.push(i);
+      if (n.kind === "MenuData" && targetNames.some((target) => target === squash(n.name) || target === squash(n.label))) allHits.push(i);
     });
     const hits = allHits.filter((i) => nodeIsReachable(nodes[i].el));
     if (st.searchActive) {
@@ -408,13 +408,20 @@ function findAndOpen(screen, hints, st) {
     );
     if (hits.length > 0) {
       const best = hits.find((i) => hintKeys.every((h) => pathTo(nodes, i).map(squash).includes(h)));
-      const idx = best === undefined ? hits[0] : best;
-      navState.path = pathTo(nodes, idx);
-      navState.pathDataCy = pathNodes(nodes, idx).map((n) => n.dataCy);
-      navState.matchedBy = "exact";
-      navState.matchedName = nodes[idx].label;
-      clickNode(nodes[idx].el);
-      return;
+      // An exact-name report may be visible while the requested master is
+      // still inside a closed folder (and absent from the DOM). Explore menu
+      // folders for the source navigation hint before taking the report.
+      const unopenedFolderExists = nodes.some((n, i) => n.kind === "MenuFolder"
+        && nodeIsReachable(n.el) && !st.clicked.has(pathTo(nodes, i).join("/")));
+      if (best !== undefined || !hintKeys.length || !unopenedFolderExists) {
+        const idx = best === undefined ? hits[0] : best;
+        navState.path = pathTo(nodes, idx);
+        navState.pathDataCy = pathNodes(nodes, idx).map((n) => n.dataCy);
+        navState.matchedBy = "exact";
+        navState.matchedName = nodes[idx].label;
+        clickNode(nodes[idx].el);
+        return;
+      }
     }
     const folders = nodes
       .map((n, i) => ({ n: n, key: pathTo(nodes, i).join("/") }))
@@ -498,7 +505,9 @@ function findAndOpen(screen, hints, st) {
 
 Then("I open the screen {string} in the module {string} via {string}", (screen, module, via) => {
   dismissPopups();   // popups left over from login
-  cy.get('[data-cy="ModuleList"] > .mat-icon').should('be.visible').and('not.be.disabled').dblclick()
+  // ModuleList is the button; depending on the ERP build, its child icon may
+  // not match the old direct-child selector even though the button is present.
+  cy.get('[data-cy="ModuleList"]').should('be.visible').and('not.be.disabled').dblclick()
   scanFind("-Module", module).then(($m) => {
     navState.module = String($m.attr("data-cy")).slice(0, -"-Module".length);
     navState.moduleDataCy = String($m.attr("data-cy"));
@@ -571,7 +580,11 @@ Then("I prepare the Material Management form", () => {
 
 Then("I collect the data-cy attributes", () => {
   cy.wait(4000);
-  cy.document().then((doc) => {
+  const formTabs = 'form mat-tab-group, mat-tab-group.FormsTabGroup';
+  const elements = [];
+  const seen = new Set();
+  const tabsScanned = [];
+  const capture = (doc) => {
     const clean = (s) => (s || "").replace(/\s+/g, " ").trim().slice(0, 80);
     const labelFor = (el) => {
       const direct = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("title");
@@ -581,17 +594,19 @@ Then("I collect the data-cy attributes", () => {
       if (lab && lab.textContent) return clean(lab.textContent);
       return clean(el.innerText || el.textContent);
     };
-    const seen = new Set();
-    const elements = [];
     doc.querySelectorAll("[data-cy]").forEach((el) => {
       const dc = el.getAttribute("data-cy");
+      const tabGroup = el.closest(formTabs);
+      const activeTab = tabGroup && tabGroup.querySelector('[role="tab"][aria-selected="true"]');
+      const tab = activeTab ? clean(activeTab.textContent) : "";
       // Only rendered controls can verify a locator. Hidden templates may have
       // the same data-cy and can appear earlier in the document.
-      if (!dc || seen.has(dc) || !nodeIsReachable(el)) return;
-      seen.add(dc);
+      if (!dc || seen.has(`${dc}\u0000${tab}`) || !nodeIsReachable(el)) return;
+      seen.add(`${dc}\u0000${tab}`);
       const inner = el.matches("input, textarea, select") ? el : el.querySelector("input, textarea, select");
       elements.push({
         data_cy: dc,
+        tab: tabGroup ? tab : "",
         tag: el.tagName.toLowerCase(),
         type: inner ? (inner.getAttribute("type") || inner.tagName.toLowerCase()) : "",
         label: labelFor(el),
@@ -602,8 +617,34 @@ Then("I collect the data-cy attributes", () => {
         value: inner ? String(inner.value || "").replace(/\s+/g, " ").trim().slice(0, 80) : "",
       });
     });
+  };
+  cy.document().then((doc) => {
+    capture(doc);
+    // Only tabs inside a form or marked as ERP form tabs are opened. Workspace
+    // tabs above the screen switch pages and must not be treated as sections.
+    return Array.from(doc.querySelectorAll(formTabs)).map((group, index) => ({
+      index,
+      labels: Array.from(group.querySelectorAll('[role="tab"]')).map((tab) =>
+        (tab.textContent || '').replace(/\s+/g, ' ').trim()),
+    })).filter((plan) => plan.labels.length > 1);
+  }).then((plans) => {
+    cy.wrap(plans, { log: false }).each((plan) => {
+      cy.wrap(plan.labels, { log: false }).each((label, index) => {
+        cy.get(formTabs).eq(plan.index).find('[role="tab"]').eq(index).then(($tab) => {
+          if ($tab.attr('aria-disabled') === 'true' || $tab.prop('disabled')) return;
+          cy.wrap($tab).click({ force: true });
+          cy.wait(600);
+          cy.document().then((doc) => {
+            capture(doc);
+            tabsScanned.push(label);
+          });
+        });
+      });
+    });
+  }).then(() => {
+    const doc = Cypress.$('body')[0].ownerDocument;
     cy.writeFile(Cypress.env("SCAN_OUT"), {
-      url: doc.location.href, elements: elements,
+      url: doc.location.href, elements: elements, tabs_scanned: [...new Set(tabsScanned)],
       navigation: { module: navState.module, module_data_cy: navState.moduleDataCy,
                     path: navState.path, path_data_cy: navState.pathDataCy, matched_by: navState.matchedBy,
                     matched_name: navState.matchedName, alternatives: navState.alternatives,
@@ -614,11 +655,13 @@ Then("I collect the data-cy attributes", () => {
 """
 
 
-def _feature_text(nav: list[str], is_mm: bool = False) -> str:
-    """nav = [module, (guessed folders...), screen]. Only the module and the screen
-    are trusted; the guessed folders are just hints for which folder to open first."""
-    module, screen = nav[0], nav[-1]
-    via = "|".join(nav[1:-1])
+def _feature_text(module: str, screen: str, is_mm: bool = False) -> str:
+    """Build a scan request from the selected module and screen.
+
+    Menu groups are resolved by findAndOpen against the live menu, so source
+    repository folders must not be used as ERP navigation hops.
+    """
+    via = ""  # no source-folder hints; traverse the live module menu
     prepare = (
         "    And I prepare the Material Management form\n" if is_mm
         else "    And I open the entry form if needed\n"
@@ -753,7 +796,7 @@ def _run_scan_locked(module: str, screen: str, nav: list[str], is_mm: bool = Fal
     out_file = run_dir / "result.json"
     try:
         run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / f"{scan_id}.feature").write_text(_feature_text(nav, is_mm), encoding="utf-8")
+        (run_dir / f"{scan_id}.feature").write_text(_feature_text(module, screen, is_mm), encoding="utf-8")
         (run_dir / f"{scan_id}.js").write_text(_SCAN_STEPS, encoding="utf-8")
 
         rel_dir = f"cypress/_scan/{scan_id}"
@@ -808,6 +851,7 @@ def _run_scan_locked(module: str, screen: str, nav: list[str], is_mm: bool = Fal
                 "module": module, "screen": screen, "navigation": nav, "mm": is_mm,
                 "scanned_at": datetime.now(timezone.utc).isoformat(),
                 "url": data.get("url"), "elements": elements,
+                "tabs_scanned": data.get("tabs_scanned") or [],
                 "found_navigation": data.get("navigation") or {},
             }, ""
         return None, _failure_reason(output, password, timed_out, timeout, code)
@@ -1052,6 +1096,15 @@ def merge_scan_into_analysis(project_analysis: dict, scan: dict) -> dict:
     stats["navigation"] = _apply_found_navigation(page, scan)
     missing_on_page: list[tuple[dict, str]] = []   # (field, name) the analysis claims but the page lacks
 
+    def remember_tab(field: dict, element: dict) -> None:
+        tab = str(element.get("tab") or "").strip()
+        if not tab:
+            return
+        field["section_label"] = tab
+        loc = field.get("automation_locator")
+        if isinstance(loc, dict):
+            loc["tab"] = tab
+
     for field, _is_loop in _iter_fields(page):
         existing = None
         loc = field.get("automation_locator")
@@ -1064,6 +1117,7 @@ def merge_scan_into_analysis(project_analysis: dict, scan: dict) -> dict:
         if verified and existing in scanned_values:
             stats["confirmed"] += 1
             used_groups.add(_norm(_SUFFIX_RE.sub(r"\g<base>", existing)))
+            remember_tab(field, next((e for e in elements if e.get("data_cy") == existing and e.get("tab")), {}))
             continue
 
         group = None
@@ -1095,8 +1149,10 @@ def merge_scan_into_analysis(project_analysis: dict, scan: dict) -> dict:
             stats["filled"] += 1
         else:
             stats["confirmed"] += 1
+            remember_tab(field, chosen)
             continue
         _set_locator(field, value, "Resolved from the live app scan")
+        remember_tab(field, chosen)
 
     # Fields the analysis was sure about but the page does not have (for example a control that
     # only exists in the source code). Only trusted when the page clearly held the form, i.e. at
@@ -1175,12 +1231,15 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
         await say("data-cy scan not needed - every field already has a verified data-cy.", "muted")
         return
 
-    nav = _clean_path(_first_page(project_analysis).get("navigation_path"))
-    if len(nav) < 2:
-        await say(f"data-cy scan skipped: navigation path {nav or 'is empty'} needs at least a module and a screen.", "muted")
+    # Navigation groups are discovered from the live menu. The source-derived
+    # analysis path can describe code folders (e.g. transaction/trainingenrollment),
+    # not the user's ERP menu path.
+    scan_nav = [str(module).strip(), str(screen).strip()]
+    if not all(scan_nav):
+        await say(f"data-cy scan skipped: module {module!r} and screen {screen!r} are required.", "muted")
         return
 
-    key = _cache_key(module, screen, nav, is_mm, _source_signature(source_files, project_analysis))
+    key = _cache_key(module, screen, scan_nav, is_mm, _source_signature(source_files, project_analysis))
     scan = _load_cache(key)
     if scan and _scan_fit(project_analysis, scan)[0] == 0:
         scan = None  # an old scan of the menu or another page cannot verify this screen
@@ -1192,7 +1251,7 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
             await say("data-cy scan skipped: it failed recently for this screen - retrying later.", "muted")
             return
         kind = "MM screen: will also pick the first Biz Transaction Type" if is_mm else "normal screen"
-        await say(f"data-cy scan ({kind}): opening the real app at {' > '.join(nav)} "
+        await say(f"data-cy scan ({kind}): opening module '{module}' and resolving '{screen}' from its live menu "
                   f"(login + read data-cy, up to {_int('SCAN_TIMEOUT_SECONDS', 240)}s)...", "secondary")
         if _scan_lock is None:
             _scan_lock = asyncio.Lock()
@@ -1201,7 +1260,7 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
         labels = _page_labels(project_analysis)
 
         async def run(pick: int):
-            return await asyncio.to_thread(_run_scan, module, screen, nav, is_mm, biz_field, open_cy, labels, pick)
+            return await asyncio.to_thread(_run_scan, module, screen, scan_nav, is_mm, biz_field, open_cy, labels, pick)
 
         async with _scan_lock:
             scan, reason = await run(0)
@@ -1253,9 +1312,13 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
             return
         _save_cache(key, scan)
 
+    page = _first_page(project_analysis)
+    page["live_scanned_tabs"] = list(scan.get("tabs_scanned") or [])
     stats = merge_scan_into_analysis(project_analysis, scan)
     parts = [f"{stats['confirmed']} confirmed", f"{stats['filled']} filled in", f"{stats['corrected']} corrected"]
     msg = f"data-cy scan: {len(scan.get('elements') or [])} element(s) read from the page - " + ", ".join(parts) + "."
+    if scan.get("tabs_scanned"):
+        msg += " Form tabs scanned: " + ", ".join(scan["tabs_scanned"]) + "."
     if stats["still_unresolved"]:
         shown = ", ".join(stats["still_unresolved"][:8])
         more = "" if len(stats["still_unresolved"]) <= 8 else f" (+{len(stats['still_unresolved']) - 8} more)"

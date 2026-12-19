@@ -114,6 +114,9 @@ def controls_from_analysis(project_analysis: dict) -> dict[str, dict]:
             base, kind = _split_data_cy(data_cy, field)
             if base and base not in controls:
                 controls[base] = {"dataCy": data_cy, "kind": kind}
+                tab = field.get("section_label") or (field.get("automation_locator") or {}).get("tab")
+                if tab:
+                    controls[base]["tab"] = str(tab)
     return controls
 
 
@@ -171,6 +174,7 @@ Then("I select {string} in the {string} picklist field", (value, field) => {
   if (!wanted) {
     return; // nothing to select - the field stays empty
   }
+  activateFieldTab(field);
   const placeholder = /^PLACEHOLDER_/i.test(wanted);
   const known = typeof CONTROLS === 'object' && CONTROLS ? CONTROLS[field] : null;
   const mainCy = known && known.kind === 'picklist' ? known.dataCy : `${field}-PickList`;
@@ -250,6 +254,7 @@ Then("I enter {string} in the {string} input field", (value, field) => {
   if (!value) {
     return;
   }
+  activateFieldTab(field);
   cy.wait(1000);
   cy.get(`[data-cy="${field}-Input"]`)
     .focus()
@@ -304,11 +309,26 @@ function navDataCy(label, index, suffix) {
 // CONTROLS the QC naming convention (<field><suffix>) is used instead.
 function controlOf(field, suffix) {
   const known = CONTROLS[field];
+  activateFieldTab(field);
   return cy
     .get(`[data-cy="${known ? known.dataCy : field + suffix}"]`, { timeout: 30000 })
     .first()
     .should('exist')
     .scrollIntoView();
+}
+
+// The scan records the form tab containing each verified control. Switch to
+// it before looking up the selector; tab bodies are lazy rendered by Angular.
+function activateFieldTab(field) {
+  const tab = CONTROLS[field] && CONTROLS[field].tab;
+  if (!tab) return;
+  cy.get('form mat-tab-group [role="tab"], mat-tab-group.FormsTabGroup [role="tab"]', { timeout: 30000 })
+    .filter((_, el) => String(el.textContent || '').replace(/\s+/g, ' ').trim() === tab)
+    .first()
+    .should('exist')
+    .then(($tab) => {
+      if ($tab.attr('aria-selected') !== 'true') cy.wrap($tab).click({ force: true });
+    });
 }
 
 // Product default data-cy of every action button (used when no verified one is in ACTIONS).
@@ -490,7 +510,7 @@ function dismissPopups({ quietMs = 1500, max = 15 } = {}) {
 // ---- navigation ----
 Then("I navigate through the following path {string} -> {string}", (module, screen) => {
   dismissPopups();                                  // popups left over from login
-  cy.get('[data-cy="ModuleList"] > .mat-icon').should('be.visible').and('not.be.disabled').dblclick();
+  cy.get('[data-cy="ModuleList"]').should('be.visible').and('not.be.disabled').dblclick();
   cy.get(`[data-cy="${navDataCy(module, 0, 'Module')}"] > .card-image`).scrollIntoView().should('be.visible').click();
   dismissPopups();                                  // popups after opening the module
   cy.get(`[data-cy="${navDataCy(screen, 1, 'MenuData0')}"] > .menu-item`).scrollIntoView().should('be.visible').click();
@@ -499,7 +519,7 @@ Then("I navigate through the following path {string} -> {string}", (module, scre
 
 Then("I navigate through the following path {string} -> {string} -> {string}", (module, menu, screen) => {
   dismissPopups();                                  // popups left over from login
-  cy.get('[data-cy="ModuleList"] > .mat-icon').should('be.visible').and('not.be.disabled').dblclick();
+  cy.get('[data-cy="ModuleList"]').should('be.visible').and('not.be.disabled').dblclick();
   cy.get(`[data-cy="${navDataCy(module, 0, 'Module')}"] > .card-image`).scrollIntoView().should('be.visible').click();
   dismissPopups();                                  // popups after opening the module
   cy.get(`[data-cy="${navDataCy(menu, 1, 'MenuFolder0')}"]`).scrollIntoView().should('be.visible').click({ force: true });
@@ -644,6 +664,7 @@ Then("I set {string} in the {string} checkbox field", (value, field) => {
   if (!value) {
     return;
   }
+  activateFieldTab(field);
   const wanted = /^(true|yes|checked|on|1)$/i.test(value.trim());
   const names = checkboxNames(field);
   // the same checkbox carries <name>-UnCheckBox while unchecked and <name>-CheckBox while checked

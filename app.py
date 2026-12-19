@@ -1517,6 +1517,9 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             project_context = await asyncio.to_thread(
                 _fetch_source_project_context, src, resolved_source, source_tree,
             )
+        # Repository folders locate the component and FormJSON; they do not
+        # define the ERP menu. The live data-cy scan resolves menu groups.
+        project_context["navigation_hint"] = [module, screen_name]
         # remember what the source looked like for this generation; saved when the tests are pushed (source_tracking.py)
         source_tracking.remember_pending(module, screen_name, project_context.get("source_files") or [])
         # screenspec: build the screen spec by code (formjson + rendered HTML + labels + calculated fields + the entity's
