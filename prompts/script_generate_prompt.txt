@@ -298,10 +298,10 @@ function dismissPopups({ quietMs = 1500, max = 15 } = {}) {
 }
 
   dismissPopups()
-  cy.get('[data-cy="ModuleList"] > .mat-icon').should('be.visible').and('not.be.disabled').dblclick()
-  cy.get(`[data-cy="${module}-Module"] > .card-image`).scrollIntoView().should('be.visible').click()
+  cy.get('[data-cy="ModuleList"]').should('be.visible').and('not.be.disabled').dblclick()
+  cy.get(`[data-cy="${String(module).replace(/[^a-z0-9]/gi, '')}-Module"] > .card-image`).scrollIntoView().should('be.visible').click()
   dismissPopups()
-  cy.get(`[data-cy="${screen}-MenuData0"] > .menu-item`).scrollIntoView().should('be.visible').click()
+  cy.get(`[data-cy="${String(screen).replace(/[^a-z0-9]/gi, '')}-MenuData0"] > .menu-item`).scrollIntoView().should('be.visible').click()
   dismissPopups()
 
 (insert an intermediate menu-expand step between module and screen clicks
@@ -610,21 +610,21 @@ function dismissPopups({ quietMs = 1500, max = 15 } = {}) {
 
 Then("I navigate through the following path {string} -> {string}", (module, screen) => {
     dismissPopups()
-    cy.get('[data-cy="ModuleList"] > .mat-icon').should('be.visible').and('not.be.disabled').dblclick()
-    cy.get(`[data-cy="${module}-Module"] > .card-image`).scrollIntoView().should('be.visible').click()
+    cy.get('[data-cy="ModuleList"]').should('be.visible').and('not.be.disabled').dblclick()
+    cy.get(`[data-cy="${String(module).replace(/[^a-z0-9]/gi, '')}-Module"] > .card-image`).scrollIntoView().should('be.visible').click()
     dismissPopups()
-    cy.get(`[data-cy="${screen}-MenuData0"] > .menu-item`).scrollIntoView().should('be.visible').click()
+    cy.get(`[data-cy="${String(screen).replace(/[^a-z0-9]/gi, '')}-MenuData0"] > .menu-item`).scrollIntoView().should('be.visible').click()
     dismissPopups()
 })
 
 Then("I navigate through the following path {string} -> {string} -> {string}", (module, menu, screen) => {
     dismissPopups()
-    cy.get('[data-cy="ModuleList"] > .mat-icon').should('be.visible').and('not.be.disabled').dblclick()
-    cy.get(`[data-cy="${module}-Module"] > .card-image`).scrollIntoView().should('be.visible').click()
+    cy.get('[data-cy="ModuleList"]').should('be.visible').and('not.be.disabled').dblclick()
+    cy.get(`[data-cy="${String(module).replace(/[^a-z0-9]/gi, '')}-Module"] > .card-image`).scrollIntoView().should('be.visible').click()
     dismissPopups()
-    cy.get(`[data-cy="${menu}-MenuFolder0"]`).scrollIntoView().should('be.visible').click({ force: true })
+    cy.get(`[data-cy="${String(menu).replace(/[^a-z0-9]/gi, '')}-MenuFolder0"] > .menu-item`).scrollIntoView().should('be.visible').click({ force: true })
     dismissPopups()
-    cy.get(`[data-cy="${screen}-MenuData1"] > .menu-item`).scrollIntoView().should('be.visible').click({ force: true })
+    cy.get(`[data-cy="${String(screen).replace(/[^a-z0-9]/gi, '')}-MenuData1"] > .menu-item`).scrollIntoView().should('be.visible').click({ force: true })
     dismissPopups()
 })
 

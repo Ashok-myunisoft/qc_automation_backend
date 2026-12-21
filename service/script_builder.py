@@ -302,7 +302,7 @@ function navDataCy(label, index, suffix) {
   const hop = NAV_HOPS[index];
   const squash = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   return hop && squash(hop.label) === squash(label) && hop.dataCy
-    ? hop.dataCy : `${label}-${suffix}`;
+    ? hop.dataCy : `${squash(label)}-${suffix}`;
 }
 
 // Finds a field's control by its verified data-cy. When a field is not in
@@ -522,7 +522,7 @@ Then("I navigate through the following path {string} -> {string} -> {string}", (
   cy.get('[data-cy="ModuleList"]').should('be.visible').and('not.be.disabled').dblclick();
   cy.get(`[data-cy="${navDataCy(module, 0, 'Module')}"] > .card-image`).scrollIntoView().should('be.visible').click();
   dismissPopups();                                  // popups after opening the module
-  cy.get(`[data-cy="${navDataCy(menu, 1, 'MenuFolder0')}"]`).scrollIntoView().should('be.visible').click({ force: true });
+  cy.get(`[data-cy="${navDataCy(menu, 1, 'MenuFolder0')}"] > .menu-item`).scrollIntoView().should('be.visible').click({ force: true });
   dismissPopups();                                  // popups after opening the menu folder
   cy.get(`[data-cy="${navDataCy(screen, 2, 'MenuData1')}"] > .menu-item`).scrollIntoView().should('be.visible').click({ force: true });
   dismissPopups();                                  // popups after opening the screen
