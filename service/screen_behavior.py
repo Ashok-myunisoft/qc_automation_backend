@@ -109,13 +109,27 @@ def extract_behavior(source_files: list[dict]) -> dict:
             out["sort_ranks"] = ranks
 
     # ---- view toggles ---------------------------------------------------------------------------
+    rendered_views = {}
+    for tag, at, _m in tags:
+        if "-" not in tag:  # a rendered child component, not a generic wrapper
+            continue
+        condition = at.get("*ngIf", "")
+        match = re.search(r"\b\w*view\w*\s*={2,3}\s*['\"](list|tiles|grid|card)['\"]", condition, re.I)
+        if match:
+            rendered_views[match.group(1).lower()] = tag
     views = []
     for tag, at, m in tags:
         title = at.get("title", "")
         click = at.get("(click)", "")
-        if re.search(r"\b(list|card|grid)\s*view\b", title, re.I) or re.search(r"(view|display)mode\s*=\s*['\"]?(card|list|grid)", click, re.I):
-            mode = "card" if re.search(r"card|grid", title + click, re.I) else "list"
-            views.append({"mode": mode, "title": title, "snippet": _snip(m.group(0))})
+        assigned = (re.search(r"\b\w*view\w*\s*=\s*['\"](list|tiles|grid|card)['\"]", click, re.I)
+                    if tag == "button" else None)
+        prior_match = (re.search(r"\b(list|card|grid)\s*view\b", title, re.I)
+                       or re.search(r"(view|display)mode\s*=\s*['\"]?(card|list|grid)", click, re.I))
+        if assigned or prior_match:
+            mode = (assigned.group(1).lower() if assigned
+                    else "card" if re.search(r"card|grid", title + click, re.I) else "list")
+            views.append({"mode": mode, "title": title,
+                          "content_tag": rendered_views.get(mode, ""), "snippet": _snip(m.group(0))})
     if views:
         out["views"] = views
 

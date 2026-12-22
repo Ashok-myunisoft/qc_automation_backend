@@ -261,15 +261,15 @@ def _env_list(name: str) -> list[str]:
     return [p.strip() for p in os.getenv(name, "").split(",") if p.strip()]
 
 
-def fetch_backend_context(backend: GitLabService, screen_name: str, source_hints: list[str]) -> list[dict]:
+def fetch_backend_context(backend: GitLabService, screen_name: str, source_hints: list[str],
+                          is_mm_screen: bool = False) -> list[dict]:
     """Fetch backend BL/DL/Service files for the given screen.
 
     Uses the backend repo tree to find files matching the screen name or
     source hints (API route fragments extracted from the frontend source).
     Returns a list of source_file dicts to be appended to project_context.
 
-    Always includes materialmanagement files since MM module screens all
-    share that component on the backend too.
+    Includes shared materialmanagement files only for MM transaction screens.
 
     Changes vs the original: suffix match is case-insensitive and configurable,
     the best matches (screen name first) are fetched instead of the first five
@@ -287,7 +287,9 @@ def fetch_backend_context(backend: GitLabService, screen_name: str, source_hints
 
     screen_normalized = re.sub(r"[^a-z0-9]", "", screen_name.lower())
 
-    hint_keywords: set[str] = {screen_normalized, *_MM_BACKEND_KEYWORDS}
+    hint_keywords: set[str] = {screen_normalized}
+    if is_mm_screen:
+        hint_keywords.update(_MM_BACKEND_KEYWORDS)
     for extra in _env_list("BACKEND_FILE_KEYWORDS"):
         hint_keywords.add(re.sub(r"[^a-z0-9]", "", extra.lower()))
     for h in source_hints:
@@ -306,7 +308,7 @@ def fetch_backend_context(backend: GitLabService, screen_name: str, source_hints
             continue
         if screen_normalized and screen_normalized in path_normalized:
             score = 3
-        elif any(k in path_normalized for k in _MM_BACKEND_KEYWORDS):
+        elif is_mm_screen and any(k in path_normalized for k in _MM_BACKEND_KEYWORDS):
             score = 2
         else:
             score = 1

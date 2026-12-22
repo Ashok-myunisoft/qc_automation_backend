@@ -23,6 +23,7 @@ from service.backend_context import (
     fit_backend_files_to_budget,  # mmfix
 )
 from service.mm_test_data import find_mm_test_data  # mmfix2
+from service.composite_business_context import find_composite_context, source_display_fields
 from service.architecture_resolver import (
     build_new_path, ResolvedSource,
     resolve_existing_precise, resolve_module_screens_precise,
@@ -1255,6 +1256,10 @@ async def _add_extended_steps(ws: WebSocket, tag: str, test_cases: str, base_scr
         if not behavior:
             from service import screen_behavior
             behavior = screen_behavior.extract_behavior(source_files)
+        behavior = dict(behavior)
+        pages = list(script_builder._pages(project_analysis))
+        if pages and pages[0].get("live_views"):
+            behavior["live_views"] = pages[0]["live_views"]
         script = base_script
 
         # 1) fixed definitions
@@ -1430,11 +1435,15 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
 
         # mmfix: load the C# backend files BEFORE analysis (for MM AND regular screens).
         # The old code fetched them AFTER analysis had already run, so no AI step ever saw them.
+        is_composite_screen = resolved_source.resolved_by.startswith("composite-folder")
         source_hints = _extract_source_hints(project_context)
+        if is_composite_screen:
+            source_hints = list(dict.fromkeys(source_display_fields(
+                project_context.get("source_files") or []) + source_hints))[:30]
         try:
             backend_src = await asyncio.to_thread(_backend_gitlab_service)
             backend_files = [] if screen_spec_backend_ok else await asyncio.to_thread(
-                fetch_backend_context, backend_src, screen_name, source_hints,
+                fetch_backend_context, backend_src, screen_name, source_hints, is_mm_screen,
             )
             backend_files = fit_backend_files_to_budget(
                 project_context, backend_files,
@@ -1496,10 +1505,21 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
         await send_log(ws, f"{tag}looking up real test data ({len(source_hints)} hint(s) from source)...", "secondary")
         if is_mm_screen:  # mmfix2: fixed lookup list instead of letting the AI hunt (and invent values)
             business_context_result = await asyncio.to_thread(find_mm_test_data, module, screen_name)
+        elif is_composite_screen and project_analysis.get("create_form_confirmed") is False:
+            composite_result = await asyncio.to_thread(
+                find_composite_context, screen_name, source_hints)
+            if composite_result:
+                business_context_result, table_name = composite_result
+                await send_log(ws, f"{tag}business context: source display field verified in {table_name} for this composite screen.", "secondary")
+            else:
+                business_context_result = await business_context_agent.find_context(module, screen_name, source_hints)
         else:
             business_context_result = await business_context_agent.find_context(module, screen_name, source_hints)
         if "error" in business_context_result:
-            await send_log(ws, f"{tag}business context: {business_context_result['error']} — using placeholder values.", "muted")
+            suffix = (" — no verified records; read-only search examples require real data."
+                      if is_composite_screen and project_analysis.get("create_form_confirmed") is False
+                      else " — using placeholder values.")
+            await send_log(ws, f"{tag}business context: {business_context_result['error']}{suffix}", "muted")
             business_context = None
         else:
             preview = ", ".join(f"{k}={v!r}" for k, v in list(business_context_result.items())[:3])
@@ -1569,20 +1589,29 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
 
         # A successful selector scan cannot turn display-only data into editable form controls.
         # Repair the agent output once; never present unsupported dashboard steps as ready.
+        test_cases = feature_quality.normalize_read_only_search_steps(test_cases, project_analysis)
         _read_only_issues = feature_quality.read_only_findings(
-            test_cases, project_analysis, project_context.get("source_files") or [])
+            test_cases, project_analysis, project_context.get("source_files") or [], business_context)
         if _read_only_issues:
             await send_log(ws, f"{tag}read-only screen check found {len(_read_only_issues)} unsupported step(s); repairing...", "muted")
             repaired = await test_case_agent.repair_test_cases(
                 test_cases, "\n".join(f"- {issue}" for issue in _read_only_issues), extended=_extended)
+            repaired = feature_quality.normalize_read_only_search_steps(repaired, project_analysis)
             remaining = feature_quality.read_only_findings(
-                repaired, project_analysis, project_context.get("source_files") or [])
+                repaired, project_analysis, project_context.get("source_files") or [], business_context)
             if "Feature:" in repaired and "Scenario Outline" in repaired and not remaining:
                 test_cases = repaired
             else:
-                raise ValueError(
-                    "the read-only screen scenarios still contain unsupported controls or invented results; "
-                    "a successful live scan or source-backed list behavior is needed")
+                fallback = None if _requirements else feature_quality.build_read_only_search_fallback(
+                    project_analysis, business_context, screen_name)
+                if fallback and not feature_quality.read_only_findings(
+                        fallback, project_analysis, project_context.get("source_files") or [], business_context):
+                    test_cases = fallback
+                    await send_log(ws, f"{tag}the read-only agent output was still invalid; built "
+                                   "list-search scenarios from the confirmed search control and business-context names.", "secondary")
+                else:
+                    raise ValueError("read-only scenarios could not be verified: "
+                                     + "; ".join((remaining or _read_only_issues)[:3]))
 
         # screenspec: how many of the page's fields the scenarios really use (one repair pass when a field is unused).
         # Runs before the verification below, so any repaired rows are verified too.
@@ -1678,6 +1707,11 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             except Exception:
                 logger.exception("%sfeature fixer failed - keeping the feature as it was", tag)
 
+        test_cases, added_views = feature_quality.add_verified_view_scenarios(test_cases, project_analysis)
+        if added_views:
+            await send_log(ws, f"{tag}added view scenarios from source-backed controls verified by the live scan: "
+                           + ", ".join(added_views) + ".", "secondary")
+
         automation_contract = _build_automation_contract(project_analysis)
         # The script is built by code from the verified (scan-merged) data-cy values -
         # see service/script_builder.py. The feature is first made to use the step
@@ -1696,8 +1730,14 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             for info in controls.values():
                 kinds[info["kind"]] = kinds.get(info["kind"], 0) + 1
             summary = ", ".join(f"{n} {k}" for k, n in sorted(kinds.items())) or "none"
-            await send_log(ws, f"{tag}script built from {len(controls)} verified control(s) ({summary}).", "success")
-            if not controls:
+            live_search = next((page.get("live_search") for page in script_builder._pages(project_analysis)
+                                if isinstance(page.get("live_search"), dict) and page["live_search"].get("data_cy")), None)
+            search_note = " and 1 verified list search control" if live_search else ""
+            live_views = next((page.get("live_views") for page in script_builder._pages(project_analysis)
+                               if isinstance(page.get("live_views"), dict) and page["live_views"]), None)
+            view_note = f" and {len(live_views)} verified view control(s)" if live_views else ""
+            await send_log(ws, f"{tag}script built from {len(controls)} verified form control(s) ({summary}){search_note}{view_note}.", "success")
+            if not controls and not live_search and not live_views:
                 await send_log(ws, f"{tag}no verified data-cy found for this screen - field steps will use the QC naming convention.", "muted")
         except Exception:
             logger.exception("%sscript builder failed - falling back to the script agent", tag)
@@ -1726,8 +1766,9 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
         # scenarios / values / comment lines the user asked for: make sure they are really in the files
         test_cases, generated_script = await _enforce_user_requirements(ws, tag, _plan, test_cases, generated_script)
 
+        test_cases = feature_quality.normalize_read_only_search_steps(test_cases, project_analysis)
         _read_only_issues = feature_quality.read_only_findings(
-            test_cases, project_analysis, project_context.get("source_files") or [])
+            test_cases, project_analysis, project_context.get("source_files") or [], business_context)
         if _read_only_issues:
             raise ValueError(
                 "read-only screen checks failed after feature refinement: "

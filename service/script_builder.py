@@ -298,6 +298,7 @@ const ACTIONS = __ACTIONS__;
 __ACTIONS_END__
 
 const NAV_HOPS = __NAV_HOPS__;
+const SEARCH_CONTAINER_DATA_CY = __SEARCH_CONTAINER_DATA_CY__;
 function navDataCy(label, index, suffix) {
   const hop = NAV_HOPS[index];
   const squash = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -704,6 +705,12 @@ const squashText = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 const ROW_ACTIONS = 'button, [role="button"], a, mat-icon, .mat-icon, [class*="btn"], [class*="icon"], i, svg';
 
 function findSearchBox($body) {
+  if (SEARCH_CONTAINER_DATA_CY) {
+    const $target = $body.find('[data-cy]')
+      .filter((_, el) => el.getAttribute('data-cy') === SEARCH_CONTAINER_DATA_CY);
+    const $observed = $target.filter('input').add($target.find('input')).filter(':visible').first();
+    if ($observed.length) return $observed;
+  }
   return $body.find('input').filter(':visible').filter((i, e) => {
     const dc = String(e.getAttribute('data-cy') || '');
     if (dc === 'PicklistSearchBar') {
@@ -1010,6 +1017,9 @@ def build_script(project_analysis: dict) -> str:
     controls = controls_from_analysis(project_analysis)
     actions = actions_from_analysis(project_analysis)
     navigation = navigation_from_analysis(project_analysis)
+    live_search = next((page.get("live_search", {}).get("data_cy")
+                        for page in _pages(project_analysis) if isinstance(page.get("live_search"), dict)
+                        and page["live_search"].get("data_cy")), "")
     generated = (
         _GENERATED_BLOCK
         .replace("__MARKER__", SCRIPT_MARKER)
@@ -1021,6 +1031,7 @@ def build_script(project_analysis: dict) -> str:
         .replace("__CONTROLS__", json.dumps(controls, indent=2, ensure_ascii=False))
         .replace("__ACTIONS__", json.dumps(actions, indent=2, ensure_ascii=False))
         .replace("__NAV_HOPS__", json.dumps(navigation, indent=2, ensure_ascii=False))
+        .replace("__SEARCH_CONTAINER_DATA_CY__", json.dumps(live_search, ensure_ascii=False))
     )
     return _TEMPLATE_BLOCK.rstrip("\n") + "\n" + generated
 

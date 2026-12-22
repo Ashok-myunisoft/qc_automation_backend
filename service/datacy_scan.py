@@ -614,6 +614,8 @@ Then("I collect the data-cy attributes", () => {
         tab: tabGroup ? tab : "",
         tag: el.tagName.toLowerCase(),
         type: inner ? (inner.getAttribute("type") || inner.tagName.toLowerCase()) : "",
+        input_placeholder: inner ? clean(inner.getAttribute("placeholder")) : "",
+        input_aria_label: inner ? clean(inner.getAttribute("aria-label")) : "",
         label: labelFor(el),
         visible: true,
         interactive: !!inner || el.tagName === "BUTTON" || el.getAttribute("role") === "button",
@@ -1068,6 +1070,73 @@ def _scan_fit(project_analysis: dict, scan: dict) -> tuple[int, int]:
     return found, total
 
 
+def _live_search_element(project_analysis: dict, scan: dict) -> dict | None:
+    """Match the source's search input to a scanned input or its data-cy wrapper."""
+    behavior = (project_analysis.get("behavior") or {}).get("search") or {}
+    if not isinstance(behavior, dict) or not behavior:
+        return None
+    source_placeholder = _norm(behavior.get("placeholder"))
+    ranked = []
+    for element in scan.get("elements") or []:
+        if not element.get("visible") or not element.get("interactive"):
+            continue
+        if str(element.get("type") or "").lower() not in ("text", "search"):
+            continue
+        attrs = " ".join(str(element.get(k) or "") for k in
+                         ("input_placeholder", "input_aria_label", "label", "data_cy"))
+        observed_placeholder = _norm(element.get("input_placeholder"))
+        if source_placeholder and observed_placeholder and source_placeholder not in observed_placeholder:
+            continue
+        if source_placeholder and observed_placeholder == source_placeholder:
+            score = 3
+        elif source_placeholder and observed_placeholder and source_placeholder in observed_placeholder:
+            score = 2
+        elif re.search(r"search", attrs, re.I):
+            score = 1
+        else:
+            continue
+        ranked.append((score, element))
+    return max(ranked, key=lambda pair: pair[0])[1] if ranked else None
+
+
+def _live_view_elements(project_analysis: dict, scan: dict) -> dict[str, dict]:
+    """Pair source-confirmed view modes with unique buttons in the live scan."""
+    views = (project_analysis.get("behavior") or {}).get("views") or []
+    elements = scan.get("elements") or []
+    confirmed = {}
+    for view in views:
+        mode = str(view.get("mode") or "").lower()
+        content_tag = str(view.get("content_tag") or "").lower()
+        if not mode or not re.fullmatch(r"[a-z][a-z0-9-]*", content_tag):
+            continue
+        matches = []
+        for element in elements:
+            if not (element.get("visible") and element.get("interactive")
+                    and str(element.get("tag") or "").lower() == "button"):
+                continue
+            data_cy = str(element.get("data_cy") or "")
+            tokens = re.findall(r"[a-z0-9]+", data_cy.lower())
+            compact = "".join(tokens)
+            if ((mode in tokens and "view" in tokens)
+                    or compact in (mode + "view", "view" + mode)):
+                matches.append(data_cy)
+        if len(matches) == 1:
+            confirmed[mode] = {"data_cy": matches[0], "content_tag": content_tag}
+    return confirmed
+
+
+def _scan_usable(project_analysis: dict, scan: dict) -> bool:
+    """An exact menu match can confirm read-only search or view controls."""
+    found, _total = _scan_fit(project_analysis, scan)
+    if found:
+        return True
+    navigation = scan.get("found_navigation") or {}
+    return bool(project_analysis.get("create_form_confirmed") is False
+                and navigation.get("matched_by") == "exact"
+                and (_live_search_element(project_analysis, scan)
+                     or len(_live_view_elements(project_analysis, scan)) >= 2))
+
+
 def _mark_fixed_fields(project_analysis: dict, page: dict, groups: dict) -> list[str]:
     """Fields that are filled in AND locked on the real page (for example Employee Name, which
     comes from the login and cannot be changed). They are marked read-only in the analysis and in
@@ -1176,7 +1245,9 @@ def merge_scan_into_analysis(project_analysis: dict, scan: dict) -> dict:
     # only exists in the source code). Only trusted when the page clearly held the form, i.e. at
     # least one field was found on it - otherwise the form may simply not have been open.
     if missing_on_page:
-        if stats["confirmed"] + stats["filled"] + stats["corrected"] > 0:
+        if (stats["confirmed"] + stats["filled"] + stats["corrected"] > 0
+                or (project_analysis.get("create_form_confirmed") is False
+                    and scan.get("found_navigation") and elements)):
             for field, fname in missing_on_page:
                 _clear_locator(field, "Not found on the live page by the scan")
                 stats["not_on_page"].append(fname)
@@ -1222,9 +1293,15 @@ def merge_scan_into_analysis(project_analysis: dict, scan: dict) -> dict:
                 stats["filled"] += 1
                 break
 
+    verified_action_keys = set()
+    if page.get("live_search"):
+        verified_action_keys.add(_norm(page["live_search"]["data_cy"]))
+    for view in (page.get("live_views") or {}).values():
+        verified_action_keys.add(_norm(view["data_cy"]))
     stats["extra"] = sum(
         1 for key, grp in groups.items()
-        if key not in used_groups and any(e.get("interactive") and e.get("visible") for e in grp)
+        if key not in used_groups and key not in verified_action_keys
+        and any(e.get("interactive") and e.get("visible") for e in grp)
     )
     return stats
 
@@ -1277,7 +1354,7 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
 
     key = _cache_key(module, screen, scan_nav, is_mm, _source_signature(source_files, project_analysis))
     scan = _load_cache(key)
-    if scan and _scan_fit(project_analysis, scan)[0] == 0:
+    if scan and not _scan_usable(project_analysis, scan):
         scan = None  # an old scan of the menu or another page cannot verify this screen
     if scan:
         await say(f"data-cy scan: using saved scan from {str(scan.get('scanned_at', ''))[:16]} "
@@ -1336,7 +1413,7 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
                               f"tried {', '.join(tried)}")
             if scan is not None:
                 found, total = _scan_fit(project_analysis, scan)
-                if total and not found:
+                if total and not _scan_usable(project_analysis, scan):
                     scan = None
                     reason = f"the menu opened, but none of this screen's {total} fields rendered on the page"
         if scan is None:
@@ -1350,17 +1427,47 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
 
     page = _first_page(project_analysis)
     page["live_scanned_tabs"] = list(scan.get("tabs_scanned") or [])
+    # A list search may put data-cy on a wrapper while the nested input has
+    # none. Keep this as an action capability, never as a verified form field.
+    page.pop("live_search", None)
+    page.pop("live_views", None)
+    if (project_analysis.get("create_form_confirmed") is False
+            and (scan.get("found_navigation") or {}).get("matched_by") == "exact"):
+        if (project_analysis.get("behavior") or {}).get("search"):
+            search = _live_search_element(project_analysis, scan)
+            if search:
+                page["live_search"] = {"data_cy": search["data_cy"],
+                                       "on_input": search.get("tag") == "input"}
+        views = _live_view_elements(project_analysis, scan)
+        if views:
+            page["live_views"] = views
     stats = merge_scan_into_analysis(project_analysis, scan)
-    parts = [f"{stats['confirmed']} confirmed", f"{stats['filled']} filled in", f"{stats['corrected']} corrected"]
+    if page.get("live_search"):
+        # A source-analysis searchTerm is an action parameter, not an input
+        # whose data-cy must match its name. The live wrapper verifies the
+        # search action separately from form-field matching.
+        is_search_parameter = lambda name: bool(re.search(r"search|query|keyword", _norm(name)))
+        stats["still_unresolved"] = [name for name in stats["still_unresolved"]
+                                     if not is_search_parameter(name)]
+        stats["not_on_page"] = [name for name in stats["not_on_page"]
+                                if not is_search_parameter(name)]
+    parts = [f"{stats['confirmed']} form field(s) confirmed", f"{stats['filled']} filled in", f"{stats['corrected']} corrected"]
     msg = f"data-cy scan: {len(scan.get('elements') or [])} element(s) read from the page - " + ", ".join(parts) + "."
     if scan.get("tabs_scanned"):
         msg += " Form tabs scanned: " + ", ".join(scan["tabs_scanned"]) + "."
     if stats["still_unresolved"]:
         shown = ", ".join(stats["still_unresolved"][:8])
         more = "" if len(stats["still_unresolved"]) <= 8 else f" (+{len(stats['still_unresolved']) - 8} more)"
-        msg += f" Still unknown: {shown}{more}."
+        if project_analysis.get("create_form_confirmed") is False:
+            msg += f" Analysis field(s) without a verified editable control: {shown}{more}."
+        else:
+            msg += f" Still unknown: {shown}{more}."
     if stats["not_on_page"]:
-        msg += f" Not on the page (no test steps will be written): {', '.join(stats['not_on_page'][:8])}."
+        msg += f" Not on the page as form fields (no field steps will be written): {', '.join(stats['not_on_page'][:8])}."
+    if page.get("live_search"):
+        msg += f" 1 list search control verified inside {page['live_search']['data_cy']}."
+    if page.get("live_views"):
+        msg += f" {len(page['live_views'])} view control(s) verified: {', '.join(page['live_views'])}."
     await say(msg, "success" if not (stats["still_unresolved"] or stats["not_on_page"]) else "secondary")
     if stats["navigation"]:
         await say(f"data-cy scan: {stats['navigation']}", "secondary")

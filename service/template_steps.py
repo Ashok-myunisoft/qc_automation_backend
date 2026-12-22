@@ -89,7 +89,10 @@ def build_config(behavior: dict | None, spec: dict | None = None, aliases: dict 
             "filter": {"class": _first_class(flt.get("class", "")), "all_option": flt.get("all_option", "")},
             "sortable_columns": cols,
             "sort_ranks": ranks,
-            "views": [{"mode": v.get("mode", ""), "title": v.get("title", "")} for v in b.get("views") or []],
+            "views": [{"mode": v.get("mode", ""), "title": v.get("title", ""),
+                       "data_cy": ((b.get("live_views") or {}).get(v.get("mode"), {}) or {}).get("data_cy", ""),
+                       "content_tag": ((b.get("live_views") or {}).get(v.get("mode"), {}) or {}).get("content_tag", "")}
+                      for v in b.get("views") or []],
             "list_container": _first_class((containers.get("list") or {}).get("class", "")),
             "card_container": _first_class((containers.get("card") or {}).get("class", "")),
             "counter_label_class": _first_class(counters.get("label_class", "")),
@@ -428,8 +431,15 @@ Then("the list should be sorted by {string} in {string} order", (label, order) =
 
     ('I switch to the {string} view', r'''
 Then("I switch to the {string} view", (view) => {
-  const mode = /card/i.test(view) ? 'card' : 'list';
+  const mode = String(view || '').trim().toLowerCase();
   const v = TPL_LIST.views.find((x) => x.mode === mode) || {};
+  if (v.data_cy && v.content_tag) {
+    cy.get('[data-cy]', { timeout: 15000 })
+      .filter((_, el) => el.getAttribute('data-cy') === v.data_cy)
+      .should('be.visible').click({ force: true });
+    return;
+  }
+  expect(['list', 'card'].includes(mode), 'a source-backed view mode').to.equal(true);
   tplClickFirst(view + ' view', [
     v.title ? '[title="' + v.title + '"]' : '', '[title="' + (mode === 'card' ? 'Card View' : 'List View') + '"]',
     '[aria-label="' + (mode === 'card' ? 'Card View' : 'List View') + '"]',
@@ -438,7 +448,13 @@ Then("I switch to the {string} view", (view) => {
 
     ('I should see the {string} view', r'''
 Then("I should see the {string} view", (view) => {
-  const mode = /card/i.test(view) ? 'card' : 'list';
+  const mode = String(view || '').trim().toLowerCase();
+  const v = TPL_LIST.views.find((x) => x.mode === mode) || {};
+  if (v.data_cy && v.content_tag) {
+    cy.get(v.content_tag, { timeout: 15000 }).should('be.visible');
+    return;
+  }
+  expect(['list', 'card'].includes(mode), 'a source-backed view mode').to.equal(true);
   const cls = tplDot(mode === 'card' ? TPL_LIST.card_container : TPL_LIST.list_container);
   expect(cls, 'a known container class for the ' + mode + ' view (see TPL.list in the script)').to.not.equal('');
   cy.get('body', { timeout: 15000 }).should(($b) => {

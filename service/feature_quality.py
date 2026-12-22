@@ -1065,8 +1065,130 @@ def refine_feature(feature_text: str, project_analysis: dict | None, controls: d
         return original_text, {"notes": [], "changed": False}
 
 
+def normalize_read_only_search_steps(feature_text: str, project_analysis: dict) -> str:
+    """Use the list-search step for source-confirmed search inputs without a field data-cy.
+
+    The list-search step locates the actual visible input by its search
+    attributes; the data-cy may be on a wrapping container instead.
+    """
+    if project_analysis.get("create_form_confirmed") is not False or not (project_analysis.get("behavior") or {}).get("search"):
+        return feature_text
+    search_name = re.compile(r"^(?:search|searchterm|searchtext|keyword|query)$", re.I)
+    changed = []
+    for line in feature_text.splitlines(keepends=True):
+        match = _STEP_RE.match(line.rstrip("\r\n"))
+        if not match:
+            changed.append(line)
+            continue
+        step = match.group("text")
+        field = _FIELD_STEP_RE.match(step)
+        if field and search_name.fullmatch(_n(field.group("field"))) and field.group("kind") == "input" and field.group("verb") in ("enter", "set"):
+            value = field.group("value")
+            replacement = f'I search the list for "{value}"' if value else "I clear the list search"
+        elif re.fullmatch(r'I clear the "(?:search|searchTerm|searchText|keyword|query)" field', step, re.I):
+            replacement = "I clear the list search"
+        else:
+            changed.append(line)
+            continue
+        ending = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+        changed.append(f'{match.group("indent")}{match.group("kw")} {replacement}{ending}')
+    return "".join(changed)
+
+
+def build_read_only_search_fallback(project_analysis: dict, business_context: dict | None,
+                                    screen_name: str) -> str | None:
+    """Build a small list test when an agent cannot repair a confirmed search screen.
+
+    Names come from business context. Navigation and the search control must
+    both have been observed on the live page; no form fields are inferred.
+    """
+    if project_analysis.get("create_form_confirmed") is not False or not (project_analysis.get("behavior") or {}).get("search"):
+        return None
+    pages = [page for module in project_analysis.get("modules") or []
+             for page in module.get("pages") or [] if isinstance(page, dict)]
+    if not pages or not pages[0].get("live_search"):
+        return None
+    nav = [hop.get("hop_label") if isinstance(hop, dict) else str(hop)
+           for hop in pages[0].get("navigation_path") or []]
+    if len(nav) not in (2, 3) or not all(nav):
+        return None
+    entity = re.sub(r"(?:directory|dashboard|list|grid|report|overview|screen)$", "", _n(screen_name))
+    if not entity or not isinstance(business_context, dict):
+        return None
+    name_values = next((values for key, values in business_context.items()
+                        if _n(key) == entity + "name" and isinstance(values, list)), None)
+    if not name_values:
+        return None
+    names = []
+    for value in name_values:
+        name = re.sub(r"\s+", " ", str(value)).strip()
+        if len(name) < 3 or re.search(r"admin|system|placeholder|[|\"]", name, re.I):
+            continue
+        if name.lower() not in {v.lower() for v in names}:
+            names.append(name)
+        if len(names) == 3:
+            break
+    if not names:
+        return None
+    nav_step = ' -> '.join(f'"{label}"' for label in nav)
+    rows = '\n'.join(f'      | Search {i + 1} | {name} | {name} |' for i, name in enumerate(names))
+    feature = (f'Feature: {nav[-1]}\n'
+               f'  Background:\n'
+               f'    Given I navigate through the following path {nav_step}\n\n'
+               f'  Scenario Outline: Search existing records by name - "<Condition>"\n'
+               f'    When I search the list for "<SearchTerm>"\n'
+               f'    Then I should see the record "<ExpectedRecord>" in the list\n\n'
+               f'    Examples:\n'
+               f'      | Condition | SearchTerm | ExpectedRecord |\n{rows}\n')
+    if len(names) > 1:
+        feature += (f'\n  Scenario Outline: Clear the list search - "<Condition>"\n'
+                    f'    When I search the list for "<SearchTerm>"\n'
+                    f'    And I clear the list search\n'
+                    f'    Then I should see the record "<OtherRecord>" in the list\n\n'
+                    f'    Examples:\n'
+                    f'      | Condition | SearchTerm | OtherRecord |\n'
+                    f'      | Clear after searching | {names[0]} | {names[1]} |\n')
+    return feature
+
+
+def add_verified_view_scenarios(feature_text: str, project_analysis: dict) -> tuple[str, list[str]]:
+    """Cover every view whose button and rendered child are both confirmed."""
+    if project_analysis.get("create_form_confirmed") is not False:
+        return feature_text, []
+    pages = list(script_builder._pages(project_analysis))
+    views = pages[0].get("live_views") if pages else None
+    if not isinstance(views, dict) or len(views) < 2:
+        return feature_text, []
+    existing = set()
+    for kind, item in _parse(feature_text):
+        if kind != "outline":
+            continue
+        for _indent, _keyword, step in item.steps:
+            match = re.fullmatch(r'I switch to the "([^"]+)" view', step)
+            if not match:
+                continue
+            value = match.group(1)
+            placeholder = _PLACEHOLDER_ONLY_RE.fullmatch(value)
+            if placeholder and item.col(placeholder.group("ph")) >= 0:
+                index = item.col(placeholder.group("ph"))
+                existing.update(row[index].strip().lower() for row in item.rows if index < len(row))
+            else:
+                existing.add(value.lower())
+    missing = [mode for mode in views if mode not in existing]
+    if not missing:
+        return feature_text, []
+    rows = "\n".join(f"      | {mode.title()} view | {mode} |" for mode in missing)
+    addition = ('  Scenario Outline: Switch between verified views - "<Condition>"\n'
+                '    When I switch to the "<View>" view\n'
+                '    Then I should see the "<View>" view\n\n'
+                '    Examples:\n'
+                '      | Condition | View |\n' + rows + '\n')
+    return feature_text.rstrip() + '\n\n' + addition, missing
+
+
 def read_only_findings(feature_text: str, project_analysis: dict,
-                       source_files: list[dict] | None = None) -> list[str]:
+                       source_files: list[dict] | None = None,
+                       business_context: dict | None = None) -> list[str]:
     """Find actions that a source-confirmed read-only screen cannot perform."""
     if project_analysis.get("create_form_confirmed") is not False:
         return []
@@ -1080,6 +1202,11 @@ def read_only_findings(feature_text: str, project_analysis: dict,
                 if loc.get("verified") is True and loc.get("value"):
                     editable.add(re.sub(r"-(?:Input|PickListDrop|PickList|ComboBox|DatePicker|RadioBox|CheckBox|UnCheckBox|Textarea)$", "", str(loc["value"])))
     source = "\n".join(str(f.get("content") or "") for f in source_files or [] if isinstance(f, dict))
+    known_values = {re.sub(r"\s+", " ", str(value)).strip().lower()
+                    for values in (business_context or {}).values() if isinstance(values, list)
+                    for value in values if isinstance(value, (str, int, float))}
+    pages = list(script_builder._pages(project_analysis))
+    live_views = (pages[0].get("live_views") or {}) if pages else {}
     findings: list[str] = []
     for line in feature_text.splitlines():
         match = _STEP_RE.match(line)
@@ -1110,4 +1237,71 @@ def read_only_findings(feature_text: str, project_analysis: dict,
                     findings.append(f'ExpectedResult "{message}" was not found in the source files')
     if re.search(r"\bPLACEHOLDER[_-]", feature_text, re.IGNORECASE):
         findings.append("Placeholder example data is not a real record on this screen")
+    from service import feature_fixer
+    for scenario in feature_fixer.parse(feature_text):
+        if not isinstance(scenario, feature_fixer.Outline):
+            continue
+        steps = [step.text for step in scenario.steps]
+        has_search = any(step.startswith('I search the list for "') for step in steps)
+        has_clear = "I clear the list search" in steps
+        conditions = [row[i] for table in scenario.tables for i, name in enumerate(table.header)
+                      if name.lower() == "condition" for row in table.rows if i < len(row)]
+        search_claim = bool(re.search(r"\b(search|case insensitive)\b", scenario.title, re.I)
+                            or any(re.search(r"\bsearch\b", condition, re.I) for condition in conditions))
+        clear_claim = bool(re.search(r"\bclear\b", scenario.title, re.I)
+                           or any(re.search(r"\bclear\b", condition, re.I) for condition in conditions))
+        if search_claim and not has_search:
+            findings.append(f'{scenario.title}: search action is missing before the result assertion')
+        if clear_claim and not has_clear:
+            findings.append(f'{scenario.title}: clear-search action is missing before the result assertion')
+        if len(steps) != len(dict.fromkeys(steps)):
+            findings.append(f'{scenario.title}: the same step appears more than once')
+        for step in steps:
+            view_step = re.fullmatch(r'I (?:switch to|should see) the "([^"]+)" view', step)
+            if view_step and not _PLACEHOLDER_ONLY_RE.fullmatch(view_step.group(1)):
+                if view_step.group(1).lower() not in live_views:
+                    findings.append(f'{scenario.title}: view "{view_step.group(1)}" has no verified button and content')
+            empty_state = re.fullmatch(r'I should see the empty state "([^"]*)"', step)
+            if empty_state and not empty_state.group(1).startswith("<") and empty_state.group(1) not in source:
+                findings.append(f'{scenario.title}: empty-state text was not found in the source')
+            literal_record = re.fullmatch(r'I should see the record "([^"<>]+)" in the list', step)
+            if literal_record and re.sub(r"\s+", " ", literal_record.group(1)).lower() not in known_values:
+                findings.append(f'{scenario.title}: record "{literal_record.group(1)}" has no business-context evidence')
+        for table in scenario.tables:
+            view_columns = {match.group(1) for step in steps
+                            for match in [re.fullmatch(r'I (?:switch to|should see) the "<([^<>]+)>" view', step)]
+                            if match}
+            for column in view_columns:
+                if column not in table.header:
+                    continue
+                index = table.header.index(column)
+                for row in table.rows:
+                    mode = row[index].strip().lower() if index < len(row) else ""
+                    if mode not in live_views:
+                        findings.append(f'{scenario.title}: view "{mode}" has no verified button and content')
+            search_columns = [re.fullmatch(r'I search the list for "<([^<>]+)>"', step).group(1)
+                              for step in steps if re.fullmatch(r'I search the list for "<([^<>]+)>"', step)]
+            for column in search_columns:
+                if column in table.header:
+                    idx = table.header.index(column)
+                    if any(idx >= len(row) or not row[idx].strip() for row in table.rows):
+                        findings.append(f'{scenario.title}: an empty search term cannot be typed')
+            for i, name in enumerate(table.header):
+                if not re.fullmatch(r"ExpectedRecord\d*|OtherRecord|HiddenRecord", name, re.I):
+                    continue
+                for row in table.rows:
+                    if i < len(row) and re.fullmatch(r"\s*\((?:not found|all records)\)\s*", row[i], re.I):
+                        findings.append(f'{scenario.title}: "{row[i]}" is not a record name')
+            record_columns = {match.group(1) for step in steps
+                              for match in [re.fullmatch(r'I should see the record "<([^<>]+)>" in the list', step)]
+                              if match}
+            for column in record_columns:
+                if column not in table.header:
+                    continue
+                idx = table.header.index(column)
+                for row in table.rows:
+                    value = row[idx].strip() if idx < len(row) else ""
+                    normalized = re.sub(r"\s+", " ", value).lower()
+                    if not value or normalized not in known_values:
+                        findings.append(f'{scenario.title}: record "{value}" has no business-context evidence')
     return list(dict.fromkeys(findings))
