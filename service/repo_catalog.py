@@ -15,7 +15,7 @@ from service.architecture_resolver import (
     LEGACY_REGRESSION_TESTING_PREFIX, REGRESSION_TESTING_PREFIX,
     _group_screen_folders, _normalize_module_text, _searchable_tree,
 )
-from service import source_screen_discovery
+from service import composite_screens, source_screen_discovery
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +128,7 @@ _source_async_lock: asyncio.Lock | None = None
 _source_refresh_task: asyncio.Task | None = None
 _source_retry_after = 0.0
 _SOURCE_CACHE_PATH = Path(__file__).resolve().parent.parent / "cache" / "source_repo_catalog.json"
-_SOURCE_CACHE_VERSION = 4
+_SOURCE_CACHE_VERSION = 5  # composite screen entries replace child-only catalog entries
 
 
 def _source_identity() -> str:
@@ -262,6 +262,18 @@ def build_source_catalog(tree: list[str], qc_modules: list[dict] | None = None,
                           or _humanize(module_label(m.group(1))))
         skey = re.sub(r"[^a-z0-9]", "", rest[-1].lower())
         modules.setdefault(mkey, {}).setdefault(skey, qc_screen_label.get((mkey, skey)) or _humanize(rest[-1]))
+
+    # A screen may be implemented by child components without a parent pair.
+    for (mkey, skey), (directory, _files, composite_module_label, screen_label) in composite_screens.discover_sources(tree).items():
+        if mkey in mm_keys:
+            continue
+        labels[mkey] = (qc_module_label.get(mkey) or icon_labels.get(mkey)
+                        or source_screen_discovery.SOURCE_PROJECT_LABELS.get(mkey)
+                        or composite_module_label)
+        modules.setdefault(mkey, {})[skey] = qc_screen_label.get((mkey, skey)) or screen_label
+        for path in _files:
+            child = path.split("/", 1)[0]
+            modules[mkey].pop(re.sub(r"[^a-z0-9]", "", child.lower()), None)
 
     # For aliased, menu-hosted projects, the registry provides a safer list
     # than every component pair (many finance report subviews are not screens).

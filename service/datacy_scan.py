@@ -218,6 +218,7 @@ function dismissPopups({ quietMs = 1500, max = 15 } = {}) {
 // lead to it are read back from the page order (the menu is a flat, depth-first
 // list) and saved, so the generated test can use the real path.
 const navState = { module: "", moduleDataCy: "", path: [], pathDataCy: [], matchedBy: "exact", matchedName: "", alternatives: [], candidates: [], menuItems: [] };
+let entryFormOpener = "";
 const NAV_RE = /^(.*)-(MenuFolder|MenuData)(\d+)$/;
 const squash = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
@@ -533,7 +534,10 @@ Then("I open the entry form if needed", () => {
     if ($body.find(fieldSel).filter(':visible').length > 0) return;      // the form is already on the page
     const sel = tries.find((t) => $body.find(t).filter(':visible').length > 0);
     if (sel) {
-      cy.get(sel).filter(':visible').first().click({ force: true });
+      cy.get(sel).filter(':visible').first().then(($opener) => {
+        entryFormOpener = $opener.attr('data-cy') || '';
+        cy.wrap($opener).click({ force: true });
+      });
       cy.wait(2500);
       return;
     }
@@ -546,6 +550,7 @@ Then("I open the entry form if needed", () => {
         && (el.matches('button') || el.getAttribute('role') === 'button' || /(?:Form|Button|Btn)$/i.test(dc));
     });
     if ($newActions.length === 1) {
+      entryFormOpener = $newActions.first().attr('data-cy') || '';
       cy.wrap($newActions.first()).click({ force: true, scrollBehavior: false });
       cy.wait(2500);
     } else if ($newActions.length > 1) {
@@ -645,6 +650,7 @@ Then("I collect the data-cy attributes", () => {
     const doc = Cypress.$('body')[0].ownerDocument;
     cy.writeFile(Cypress.env("SCAN_OUT"), {
       url: doc.location.href, elements: elements, tabs_scanned: [...new Set(tabsScanned)],
+      entry_form_opener: entryFormOpener,
       navigation: { module: navState.module, module_data_cy: navState.moduleDataCy,
                     path: navState.path, path_data_cy: navState.pathDataCy, matched_by: navState.matchedBy,
                     matched_name: navState.matchedName, alternatives: navState.alternatives,
@@ -758,7 +764,7 @@ def _open_form_selectors(project_analysis: dict) -> list[str]:
             continue
         name = _norm(action.get("action_name"))
         value = str(action.get("data_cy") or (action.get("automation_locator") or {}).get("value") or "")
-        if value and value != "Unknown" and any(k in name for k in ("new", "add", "create")):
+        if value and value != "Unknown" and any(k in name for k in ("add", "create")):
             out.append(value)
     return out
 
@@ -851,6 +857,7 @@ def _run_scan_locked(module: str, screen: str, nav: list[str], is_mm: bool = Fal
                 "module": module, "screen": screen, "navigation": nav, "mm": is_mm,
                 "scanned_at": datetime.now(timezone.utc).isoformat(),
                 "url": data.get("url"), "elements": elements,
+                "entry_form_opener": data.get("entry_form_opener") or "",
                 "tabs_scanned": data.get("tabs_scanned") or [],
                 "found_navigation": data.get("navigation") or {},
             }, ""
@@ -1105,6 +1112,13 @@ def merge_scan_into_analysis(project_analysis: dict, scan: dict) -> dict:
         if isinstance(loc, dict):
             loc["tab"] = tab
 
+    def remember_access(field: dict, element: dict) -> None:
+        if not element:
+            return
+        field["live_interactive"] = bool(element.get("interactive"))
+        if not element.get("interactive") or element.get("locked"):
+            field["readonly"] = True
+
     for field, _is_loop in _iter_fields(page):
         existing = None
         loc = field.get("automation_locator")
@@ -1117,7 +1131,9 @@ def merge_scan_into_analysis(project_analysis: dict, scan: dict) -> dict:
         if verified and existing in scanned_values:
             stats["confirmed"] += 1
             used_groups.add(_norm(_SUFFIX_RE.sub(r"\g<base>", existing)))
-            remember_tab(field, next((e for e in elements if e.get("data_cy") == existing and e.get("tab")), {}))
+            observed = next((e for e in elements if e.get("data_cy") == existing), {})
+            remember_tab(field, observed)
+            remember_access(field, observed)
             continue
 
         group = None
@@ -1150,9 +1166,11 @@ def merge_scan_into_analysis(project_analysis: dict, scan: dict) -> dict:
         else:
             stats["confirmed"] += 1
             remember_tab(field, chosen)
+            remember_access(field, chosen)
             continue
         _set_locator(field, value, "Resolved from the live app scan")
         remember_tab(field, chosen)
+        remember_access(field, chosen)
 
     # Fields the analysis was sure about but the page does not have (for example a control that
     # only exists in the source code). Only trusted when the page clearly held the form, i.e. at
@@ -1167,6 +1185,24 @@ def merge_scan_into_analysis(project_analysis: dict, scan: dict) -> dict:
 
     # fields the page fills in itself and does not let the user change (e.g. Employee Name from the login)
     stats["fixed"] = _mark_fixed_fields(project_analysis, page, groups)
+
+    # The list-page control that actually opened the form is the Add New action.
+    # A NewForm control inside the form is a different action and cannot stand
+    # in for that opener.
+    opener = str(scan.get("entry_form_opener") or "")
+    if opener and elements:
+        actions = page.setdefault("business_actions", [])
+        add_action = next((a for a in actions if isinstance(a, dict)
+                           and _norm(a.get("action_name")) == "addnew"), None)
+        if add_action is None:
+            add_action = {"action_name": "Add New"}
+            actions.append(add_action)
+        if _field_is_verified(add_action) and add_action.get("data_cy") != opener:
+            stats["corrected"] += 1
+        elif not _field_is_verified(add_action):
+            stats["filled"] += 1
+        _set_locator(add_action, opener, "Clicked to open the entry form in the live app scan")
+        used_groups.add(_norm(opener))
 
     # buttons: Save / Delete / ... with an unverified locator
     for action in page.get("business_actions") or []:

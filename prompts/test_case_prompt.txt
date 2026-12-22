@@ -23,6 +23,21 @@ You will receive:
 4. HARD REQUIREMENTS FROM THE USER (optional block, placed right after the User Request)
 Project Analysis JSON is the single source of truth.
 
+SCREEN CAPABILITY GATE: If Project Analysis has create_form_confirmed=false,
+generate only behavior supported by the screen's list, search, filters, views,
+or drilldown links. Do not write Form core, Create, Save, Update, Delete,
+required-field validation, or cleanup scenarios for that screen, even if a
+form-like field name appears in a child component.
+For these screens, list columns and detail/lightbox values are DISPLAY DATA,
+not editable form fields. Never enter or select them with a field step. Use a
+field step only for a verified, editable control on the actual screen. A search,
+filter, view switch, or detail opening does not itself show a confirmation
+message: assert an observable list row, empty state, view, or detail value
+instead. Never invent a success toast, placeholder employee, or data value.
+If an action or assertion cannot be supported by the analysis and verified
+controls, omit that scenario. The form coverage rules below apply only when
+create_form_confirmed=true.
+
 Do not infer, assume, rename, or invent pages, fields, business actions, workflows, validations, or navigation beyond what is present in the Project Analysis.
 ERP Business Context provides org-specific test data:
 Customer/Vendor/Item/Employee/Warehouse Codes, GL Accounts, Cost Centers, Payment Terms, Tax Codes, etc.

@@ -22,6 +22,26 @@ def bypass_applies(spec: dict | None, is_mm: bool) -> tuple[bool, str]:
     return True, "code-built analysis"
 
 
+def create_form_confirmed(spec: dict | None, source_files: list[dict], primary_dir: str) -> bool:
+    """Require source-backed create/save controls and editable form fields.
+
+    NewForm can be inside an already open form; it confirms create capability,
+    but it does not identify the button that opens the form from the list.
+    """
+    from service import screen_spec
+    # The screen spec is built before the analysis character budget trims
+    # source files. Keep its verified action list when it is available.
+    rendered = screen_spec.rendered_from_html(source_files, primary_dir) if not spec else None
+    actions = {re.sub(r"(?:form|button|btn)$", "", str(x).lower())
+               for x in (spec.get("action_buttons") if spec else rendered.get("action_buttons")) or []}
+    if "save" not in actions or not ({"addnew", "new"} & actions):
+        return False
+    if spec:
+        return any(f.get("active", True) and not f.get("readonly") and not f.get("grid")
+                   for f in spec.get("fields") or [])
+    return bool(rendered.get("controls"))
+
+
 def _kind_category(kind: str) -> str:
     return {"picklist": "picklist", "combobox": "combobox", "date": "date", "radio": "radio",
             "checkbox": "checkbox", "textarea": "textarea"}.get(kind or "", "input")
@@ -131,4 +151,5 @@ def build_analysis_from_spec(spec: dict, project_context: dict, module: str, scr
         page["loops"].append({"fields": grid_fields})
         page["forms"][0]["fields"] = [x for x in fields if x["control_name"] not in {g["control_name"] for g in grid_fields}]
     return {"modules": [{"module_name": module, "pages": [page]}], "unresolved": [],
-            "source": "code-built from the screen spec", "behavior": behavior}
+            "source": "code-built from the screen spec", "behavior": behavior,
+            "create_form_confirmed": create_form_confirmed(spec, files, project_context.get("primary_dir") or "")}

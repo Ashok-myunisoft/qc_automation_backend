@@ -67,6 +67,7 @@ def build_facts(spec: dict | None, project_analysis: dict, behavior: dict | None
         logger.info("backend rule not UI-triggerable (no scenario written): %r - %s", r.get("message") or r.get("template"), why)
     return {
         "fields": fields, "controls": controls, "behavior": behavior,
+        "create_form_confirmed": bool(project_analysis.get("create_form_confirmed")),
         "capabilities": screen_behavior.capabilities(behavior),
         "buttons": [a.get("action_name") for a in page.get("business_actions") or [] if isinstance(a, dict)],
         "sections": [s for s in page.get("screen_sections") or [] if isinstance(s, dict)],
@@ -138,32 +139,34 @@ def _has(facts: dict, *kinds) -> bool:
 def plan_passes(facts: dict) -> list[Pass]:
     fields, caps, buttons = facts["fields"], facts["capabilities"], [str(b).lower() for b in facts["buttons"]]
     beh = facts["behavior"]
-    out: list[Pass] = [Pass("form_core", "Form core", _THEMES["form_core"], mutates=True)]
-    if any((f.get("max_length") or f.get("regex") or f.get("type") in ("number", "int", "integer", "decimal", "numeric"))
+    create = bool(facts.get("create_form_confirmed"))
+    out: list[Pass] = [Pass("form_core", "Form core", _THEMES["form_core"], mutates=True)] if create else []
+    if create and any((f.get("max_length") or f.get("regex") or f.get("type") in ("number", "int", "integer", "decimal", "numeric"))
            and f["kind"] in ("input", "textarea") for f in fields):
         out.append(Pass("field_text_number", "Text and number fields", _THEMES["field_text_number"], mutates=True))
-    if _has(facts, "date"):
+    if create and _has(facts, "date"):
         out.append(Pass("field_date", "Date fields", _THEMES["field_date"], mutates=True))
-    if any(f["kind"] in ("combobox", "radio", "checkbox") or (f["kind"] == "picklist" and f["options"]) for f in fields):
+    if create and any(f["kind"] in ("combobox", "radio", "checkbox") or (f["kind"] == "picklist" and f["options"]) for f in fields):
         out.append(Pass("field_options", "Field options", _THEMES["field_options"], mutates=True))
-    if facts["loops"] or any(f.get("grid") for f in fields):
+    if create and (facts["loops"] or any(f.get("grid") for f in fields)):
         out.append(Pass("line_items", "Line items", _THEMES["line_items"], mutates=True))
     for sec in facts["sections"]:
-        if sec.get("activation_required"):
+        if create and sec.get("activation_required"):
             label = sec.get("section_label") or "Section"
             out.append(Pass("tabs", f"Tab {label}", f"only the fields and rules of the tab '{label}'; label the Rule exactly "
                             f"'{label}'.", mutates=True, section=sec, extra={"label": label}))
-    if facts["backend_rules"]:
+    if create and facts["backend_rules"]:
         out.append(Pass("business_rules", "Business rules", _THEMES["business_rules"], needs=("backend",), mutates=True))
-    if beh.get("modal") or "reset" in caps or "close" in caps:
+    if create and (beh.get("modal") or "reset" in caps or "close" in caps):
         out.append(Pass("form_behavior", "Form behaviour", _THEMES["form_behavior"], order_group="read_only"))
     if any(f.get("key_field") and f["kind"] == "picklist" for f in fields) or beh.get("containers"):
         out.append(Pass("open_existing", "Open existing", _THEMES["open_existing"], order_group="read_only"))
     if beh.get("containers") or any(c in caps for c in ("search", "filter", "sort", "view", "counters", "empty_state")):
         out.append(Pass("list_behavior", "List behaviour", _THEMES["list_behavior"], needs=("behavior",), mutates=True,
                         order_group="read_only"))
-    out.extend(plan_update_passes(facts))
-    if "delete" in buttons:
+    if create:
+        out.extend(plan_update_passes(facts))
+    if create and "delete" in buttons:
         out.append(Pass("delete", "Delete", _THEMES["delete"], needs=("delete",), mutates=True, order_group="delete"))
     logger.info("planned %d passes: %s", len(out), ", ".join(p.id + (f"[{p.extra.get('label')}]" if p.extra.get("label") else "") for p in out))
     return out

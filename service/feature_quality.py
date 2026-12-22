@@ -1063,3 +1063,51 @@ def refine_feature(feature_text: str, project_analysis: dict | None, controls: d
     except Exception:
         logger.exception("feature refinement failed - keeping the feature as generated")
         return original_text, {"notes": [], "changed": False}
+
+
+def read_only_findings(feature_text: str, project_analysis: dict,
+                       source_files: list[dict] | None = None) -> list[str]:
+    """Find actions that a source-confirmed read-only screen cannot perform."""
+    if project_analysis.get("create_form_confirmed") is not False:
+        return []
+    editable: set[str] = set()
+    for page in script_builder._pages(project_analysis):
+        for container in (page.get("forms") or []) + (page.get("loops") or []):
+            for field in container.get("fields") or []:
+                if not isinstance(field, dict) or field.get("readonly") or field.get("live_interactive") is not True:
+                    continue
+                loc = field.get("automation_locator") or {}
+                if loc.get("verified") is True and loc.get("value"):
+                    editable.add(re.sub(r"-(?:Input|PickListDrop|PickList|ComboBox|DatePicker|RadioBox|CheckBox|UnCheckBox|Textarea)$", "", str(loc["value"])))
+    source = "\n".join(str(f.get("content") or "") for f in source_files or [] if isinstance(f, dict))
+    findings: list[str] = []
+    for line in feature_text.splitlines():
+        match = _STEP_RE.match(line)
+        if not match:
+            continue
+        step = match.group("text")
+        field = _FIELD_STEP_RE.match(step)
+        if field and field.group("field") not in editable:
+            findings.append(f"{step}: no verified editable control with this data-cy exists on the live screen")
+        if step in (_ADD_STEP, *_SAVE_STEPS, _DELETE_STEP, "I click the Edit button"):
+            findings.append(f"{step}: no create form was confirmed for this screen")
+        msg = re.fullmatch(r'I should see a confirmation message "([^"]*)"', step)
+        if msg and not msg.group(1).startswith("<") and msg.group(1) not in source:
+            findings.append(f"{step}: this message was not found in the source files")
+    if 'I should see a confirmation message "<ExpectedResult>"' in feature_text:
+        result_index = None
+        for line in feature_text.splitlines():
+            stripped = line.strip()
+            if not (stripped.startswith("|") and stripped.endswith("|")):
+                result_index = None
+                continue
+            cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+            if "ExpectedResult" in cells:
+                result_index = cells.index("ExpectedResult")
+            elif result_index is not None and result_index < len(cells):
+                message = cells[result_index]
+                if message and message not in source:
+                    findings.append(f'ExpectedResult "{message}" was not found in the source files')
+    if re.search(r"\bPLACEHOLDER[_-]", feature_text, re.IGNORECASE):
+        findings.append("Placeholder example data is not a real record on this screen")
+    return list(dict.fromkeys(findings))

@@ -1382,7 +1382,7 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                             if screen_spec_data:
                                 await send_log(ws, f"{tag}moved formjson verified at {screen_spec_data['formjson_path']}.", "success")
                             else:
-                                await send_log(ws, f"{tag}formjson locator suggestion was invalid or not a formjson - using the normal analysis.", "muted")
+                                await send_log(ws, f"{tag}formjson locator suggestion did not match this screen or was invalid - using the normal analysis.", "muted")
                         else:
                             await send_log(ws, f"{tag}no valid moved formjson was identified - using the normal analysis.", "muted")
                     else:
@@ -1468,6 +1468,14 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             project_analysis = await project_analysis_agent.analyze(
                 project_context=project_context, user_request=user_request,
             )
+        if not is_mm_screen and isinstance(project_analysis, dict) and "error" not in project_analysis:
+            project_analysis["create_form_confirmed"] = screen_facts.create_form_confirmed(
+                screen_spec_data, project_context.get("source_files") or [],
+                project_context.get("primary_dir") or "")
+            if project_analysis["create_form_confirmed"] is False:
+                from service import screen_behavior
+                project_analysis["behavior"] = screen_behavior.extract_behavior(
+                    project_context.get("source_files") or [])
         # datacyscan: read the real data-cy values from the running app (normal
         # AND MM screens) and merge them into the analysis. Best-effort: any
         # problem is logged as one line and generation continues as before.
@@ -1523,6 +1531,8 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
         _pass_info = None
         test_cases = None
         _use_passes, _passes_why = feature_passes.applies(project_analysis.get("screen_spec") if isinstance(project_analysis, dict) else None, is_mm_screen)
+        if _use_passes and not project_analysis.get("create_form_confirmed"):
+            _use_passes, _passes_why = False, "no source-confirmed create form"
         if _use_passes and isinstance(project_analysis, dict) and "error" not in project_analysis:
             try:
                 async def _plog(text, _t=tag):
@@ -1544,9 +1554,10 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                 test_cases, _pass_info = None, None
         else:
             logger.info("%sfeature passes not used (%s)", tag, _passes_why)
-        # extended steps (form state, list checks, calculated-field checks ...) are used for every screen that has a formjson spec
+        # Read-only lists need the list/search/view assertions even when there is no FormJSON.
         _extended = _pass_info is not None or bool(
-            isinstance(project_analysis, dict) and project_analysis.get("screen_spec") and not is_mm_screen)
+            isinstance(project_analysis, dict) and not is_mm_screen and
+            (project_analysis.get("screen_spec") or project_analysis.get("create_form_confirmed") is False))
         if test_cases is None:
             _why = _passes_why if not _use_passes else "the topic passes failed"
             logger.info("%susing the single-call/chunked generation (%s)", tag, _why)
@@ -1555,6 +1566,23 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                 project_analysis=project_analysis, user_request=user_request,
                 business_context=business_context, tag=tag, ws=ws, extended=_extended, requirements=_requirements,
             )
+
+        # A successful selector scan cannot turn display-only data into editable form controls.
+        # Repair the agent output once; never present unsupported dashboard steps as ready.
+        _read_only_issues = feature_quality.read_only_findings(
+            test_cases, project_analysis, project_context.get("source_files") or [])
+        if _read_only_issues:
+            await send_log(ws, f"{tag}read-only screen check found {len(_read_only_issues)} unsupported step(s); repairing...", "muted")
+            repaired = await test_case_agent.repair_test_cases(
+                test_cases, "\n".join(f"- {issue}" for issue in _read_only_issues), extended=_extended)
+            remaining = feature_quality.read_only_findings(
+                repaired, project_analysis, project_context.get("source_files") or [])
+            if "Feature:" in repaired and "Scenario Outline" in repaired and not remaining:
+                test_cases = repaired
+            else:
+                raise ValueError(
+                    "the read-only screen scenarios still contain unsupported controls or invented results; "
+                    "a successful live scan or source-backed list behavior is needed")
 
         # screenspec: how many of the page's fields the scenarios really use (one repair pass when a field is unused).
         # Runs before the verification below, so any repaired rows are verified too.
@@ -1697,6 +1725,13 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
 
         # scenarios / values / comment lines the user asked for: make sure they are really in the files
         test_cases, generated_script = await _enforce_user_requirements(ws, tag, _plan, test_cases, generated_script)
+
+        _read_only_issues = feature_quality.read_only_findings(
+            test_cases, project_analysis, project_context.get("source_files") or [])
+        if _read_only_issues:
+            raise ValueError(
+                "read-only screen checks failed after feature refinement: "
+                + "; ".join(_read_only_issues[:3]))
 
         await send_log(ws, f"{tag}running validate agent...", "secondary")
         validation_result = await validate_agent.validate(

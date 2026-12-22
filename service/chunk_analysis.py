@@ -371,6 +371,8 @@ def should_chunk_test_cases(project_analysis: dict) -> bool:
     'move the judgment call from LLM to deterministic Python' pattern
     already proven for navigation (_derive_navigation_hint) and
     analysis chunking (should_chunk)."""
+    if project_analysis.get("create_form_confirmed") is False:
+        return False
     modules = project_analysis.get("modules") or []
     if not modules:
         return False
@@ -787,6 +789,8 @@ def _count_fields(project_analysis: dict) -> int:
 def should_split_direct_test_cases(project_analysis: dict) -> bool:
     """True for a DIRECT screen with enough fields that one response cannot hold
     full Save/form coverage (set TESTCASE_SPLIT_FIELD_THRESHOLD in .env to tune)."""
+    if project_analysis.get("create_form_confirmed") is False:
+        return False
     return _count_fields(project_analysis) >= DIRECT_SPLIT_FIELD_THRESHOLD
 
 

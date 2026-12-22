@@ -64,6 +64,19 @@ class TestCaseAgent:
         except Exception:
             _ext_vocab = ""
         _req_block = f"{requirements}\n\n" if requirements else ""
+        create_confirmed = bool(project_analysis.get("create_form_confirmed", True))
+        form_rule = ("Cover the Save/form coverage matrix only for source-confirmed form fields."
+                     if create_confirmed else
+                     "This is a read-only list/dashboard unless Project Analysis proves otherwise. "
+                     "Do not generate Form core, Add New, Save, Update, Delete, required-form validation, "
+                     "record creation, or cleanup scenarios. Display columns and lightbox details are assertions, "
+                     "never input/picklist fields. Only enter or select an actual editable control with a verified "
+                     "data-cy; never use a displayed value as an input merely because it appears in "
+                     "Project Analysis. Use list-search/list-row/view steps for supported behavior. "
+                     "A search, filter, view switch, or opening a detail panel does not imply a confirmation toast: "
+                     "do not use 'I should see a confirmation message' unless the exact toast is source-confirmed. "
+                     "Do not invent placeholders, records, outcomes, or success messages. "
+                     "Omit a behavior when its control and observable result cannot be established.")
         user_message = f"""
 User Request:
 {user_request}
@@ -76,8 +89,7 @@ Business Context:
 
 Reminder: every scenario must be a "Scenario Outline" with an aligned Examples table
 (Condition column, one column per field, ExpectedResult column, at most 25 rows per table),
-use the fixed step vocabulary, and cover the Save/form coverage matrix using only fields
-present in the Project Analysis. Every step line must start with Given, When, Then or And.
+use the fixed step vocabulary. {form_rule} Every step line must start with Given, When, Then or And.
 Choose each field's step sentence (picklist / input / combobox / date / radio / checkbox /
 textarea) from the suffix of that field's verified data-cy.{spec_block}{_ext_vocab}
 """

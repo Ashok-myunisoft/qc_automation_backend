@@ -858,6 +858,13 @@ def build_screen_spec(src, resolved_dir: str, source_files: list[dict], source_t
     names, module = form_candidates(source_files, resolved_dir)
     loaded, formname = None, ""
     if formjson_path:
+        # A locator suggestion only identifies a path. It must also match a
+        # FormJSON name referenced by this screen's source or its own folder.
+        candidate = formjson_path.rsplit("/", 1)[-1].removesuffix(".json")
+        allowed = {re.sub(r"[^a-z0-9]", "", name.lower()) for name in names}
+        if re.sub(r"[^a-z0-9]", "", candidate.lower()) not in allowed:
+            logger.warning("screen_spec: rejected unrelated formjson %s for %s", formjson_path, resolved_dir)
+            return None
         loaded = load_formjson_at_path(src, source_tree, formjson_path)
         if loaded:
             formname = loaded[0].rsplit("/", 1)[-1].rsplit(".", 1)[0]

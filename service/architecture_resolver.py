@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from Agents.architecture_agent import ArchitectureAgent
-from service import source_screen_discovery
+from service import composite_screens, source_screen_discovery
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +304,50 @@ def _group_by_dir(tree: list[str]) -> dict[str, list[str]]:
     return groups
 
 
+def resolve_source_screen_component_exact(tree: list[str], module: str, screen: str) -> ResolvedSource | None:
+    """Prefer a real component pair named for the screen, wherever it lives in the module."""
+    owner = source_screen_discovery.project_key(module)
+    wanted = _normalize(screen)
+    matches = []
+    for directory, files in _group_by_dir(tree).items():
+        parts = directory.split("/")
+        if len(parts) < 3 or parts[0].lower() != "projects" or _normalize(parts[1]) != owner:
+            continue
+        names = set(files)
+        if any(_normalize(name.removesuffix(".component.ts")) == wanted
+               and name.removesuffix(".ts") + ".html" in names
+               for name in files if name.endswith(".component.ts")):
+            matches.append((directory, files))
+    if len(matches) != 1:
+        return None
+    directory, files = matches[0]
+    return ResolvedSource(dir=directory, files=files, confidence=1.0,
+                          ambiguous=False, resolved_by="exact-component")
+
+
+def resolve_source_screen_component_near(tree: list[str], module: str, screen: str) -> ResolvedSource | None:
+    """Resolve a minor screen-name spelling difference to one direct component pair."""
+    owner, wanted = source_screen_discovery.project_key(module), _normalize(screen)
+    scored = []
+    for directory, files in _group_by_dir(tree).items():
+        parts = directory.split("/")
+        if len(parts) < 3 or parts[0].lower() != "projects" or _normalize(parts[1]) != owner:
+            continue
+        names = set(files)
+        for name in files:
+            if not name.endswith(".component.ts") or name.removesuffix(".ts") + ".html" not in names:
+                continue
+            score = _similarity(wanted, _normalize(name.removesuffix(".component.ts")))
+            if score >= 0.92:
+                scored.append((score, directory, files))
+    scored.sort(key=lambda hit: hit[0], reverse=True)
+    if not scored or (len(scored) > 1 and scored[0][0] - scored[1][0] < 0.08):
+        return None
+    score, directory, files = scored[0]
+    return ResolvedSource(dir=directory, files=files, confidence=round(score, 3),
+                          ambiguous=False, resolved_by="component-near-match")
+
+
 def resolve_source_screen_cross_module_exact(tree: list[str], module: str, screen: str) -> ResolvedSource | None:
     """Use a unique exact component pair when a menu module imports another project's screen."""
     wanted = _normalize(screen)
@@ -484,6 +528,28 @@ def filter_tree_by_module(tree: list[str], module: str, min_results: int = 20) -
 
 
 async def resolve_source_screen_precise(tree: list[str], module: str, screen: str) -> ResolvedSource | None:
+    direct = resolve_source_screen_component_exact(tree, module, screen)
+    if direct:
+        return direct
+    near_direct = resolve_source_screen_component_near(tree, module, screen)
+    if near_direct:
+        return near_direct
+    composites = composite_screens.discover_sources(tree)
+    owner, wanted = source_screen_discovery.project_key(module), _normalize(screen)
+    composite = composites.get((owner, wanted))
+    composite_method = "composite-folder"
+    if not composite:
+        # Menu labels and repository folders sometimes differ by one character.
+        # Accept only a strong, unique match inside the selected source module.
+        nearby = sorted(((_similarity(wanted, name), item) for (project, name), item in composites.items()
+                         if project == owner), key=lambda hit: hit[0], reverse=True)
+        if nearby and nearby[0][0] >= 0.92 and (len(nearby) == 1 or nearby[0][0] - nearby[1][0] >= 0.08):
+            composite = nearby[0][1]
+            composite_method = "composite-folder-near-match"
+    if composite:
+        directory, files, _module_label, _screen_label = composite
+        return ResolvedSource(dir=directory, files=files, confidence=1.0,
+                              ambiguous=False, resolved_by=composite_method)
     result = await _architecture_agent.resolve_screen(tree, module, screen, repo_kind="source")
 
     if "error" not in result:
