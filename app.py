@@ -47,7 +47,7 @@ from service import feature_quality  # deterministic feature clean-up
 from service import chunk_analysis
 from service import screen_spec, value_gen  # screen spec (formjson + backend digest)
 from service import screen_facts, feature_passes, coverage_loop, extended_steps  # topic passes, coverage loop, extended steps
-from service import feature_fixer, template_steps  # code-only feature repair + fixed extended step definitions
+from service import feature_fixer, template_steps, report_filter_generation  # code-only feature repair + report filters
 from service import history_store, tracking_export, teams_notify, scenario_counts
 from service import request_intent, append_editor, repo_catalog, source_screen_discovery, token_usage  # request classifier, optimised append editor, live module/screen list
 from service import refine_engine  # universal refine box: router, free-form edit, deepen merge, undo
@@ -1500,31 +1500,64 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
         except Exception as _se:
             logger.warning("%sdata-cy scan failed unexpectedly: %s", tag, _se)
             await send_log(ws, f"{tag}data-cy scan skipped ({_se}) - generating without it.", "muted")
+        _scanned_page = next(script_builder._pages(project_analysis), {})
+        _dashboard_source = "/dashboard/" in str(project_context.get("primary_dir") or "").lower().replace("\\", "/")
+        if _scanned_page.get("live_filter_scan_failed"):
+            raise ValueError("the live report filter controls could not be verified; retry the scan before generating dashboard tests")
+        _filter_rows = (_scanned_page.get("live_filter") or {}).get("criteria") or []
+        _non_date_rows = [row for row in _filter_rows if isinstance(row, dict)
+                          and row.get("rendered") and str(row.get("type") or "").upper() != "DATE"]
+        if (_dashboard_source and _non_date_rows
+                and not any(row.get("data_cy") for row in _non_date_rows)
+                and not (_scanned_page.get("live_search") or _scanned_page.get("live_views"))):
+            raise ValueError("the report filter rendered non-date controls, but none has a verified selector; "
+                             "dashboard tests cannot be generated from date controls alone")
+        if (project_analysis.get("create_form_confirmed") is False and _dashboard_source
+                and not (report_filter_generation.available(project_analysis)
+                         or _scanned_page.get("live_search") or _scanned_page.get("live_views"))):
+            raise ValueError("the live dashboard controls could not be verified; retry the scan before generating tests")
         logger.info("%sanalysis output=%s", tag, project_analysis)
 
-        await send_log(ws, f"{tag}looking up real test data ({len(source_hints)} hint(s) from source)...", "secondary")
-        if is_mm_screen:  # mmfix2: fixed lookup list instead of letting the AI hunt (and invent values)
-            business_context_result = await asyncio.to_thread(find_mm_test_data, module, screen_name)
-        elif is_composite_screen and project_analysis.get("create_form_confirmed") is False:
-            composite_result = await asyncio.to_thread(
-                find_composite_context, screen_name, source_hints)
-            if composite_result:
-                business_context_result, table_name = composite_result
-                await send_log(ws, f"{tag}business context: source display field verified in {table_name} for this composite screen.", "secondary")
+        if report_filter_generation.available(project_analysis):
+            _criteria = (_scanned_page.get("live_filter") or {}).get("criteria") or []
+            await send_log(ws, f"{tag}checking rendered report pickers against DB context...", "secondary")
+            _db_filter_candidates = await business_context_agent.find_filter_context(
+                module, screen_name, _criteria)
+            _matched, _fallback = report_filter_generation.attach_db_candidates(
+                project_analysis, _db_filter_candidates)
+            await send_log(ws, f"{tag}report filter values: {_matched} live value(s) matched DB; "
+                               f"{_fallback} DB candidate(s) available for runtime option checks.", "secondary")
+        _filter_feature = report_filter_generation.build_feature(project_analysis, screen_name)
+        _filter_only = bool(_filter_feature and not _requirements
+                            and not _scanned_page.get("live_search") and not _scanned_page.get("live_views"))
+        if _filter_only:
+            business_context = None
+            await send_log(ws, f"{tag}report filter values use live picker evidence and verified DB candidates; "
+                               "no report-result sample records are needed for these scenarios.", "secondary")
+        else:
+            await send_log(ws, f"{tag}looking up real test data ({len(source_hints)} hint(s) from source)...", "secondary")
+            if is_mm_screen:  # mmfix2: fixed lookup list instead of letting the AI hunt (and invent values)
+                business_context_result = await asyncio.to_thread(find_mm_test_data, module, screen_name)
+            elif is_composite_screen and project_analysis.get("create_form_confirmed") is False:
+                composite_result = await asyncio.to_thread(
+                    find_composite_context, screen_name, source_hints)
+                if composite_result:
+                    business_context_result, table_name = composite_result
+                    await send_log(ws, f"{tag}business context: source display field verified in {table_name} for this composite screen.", "secondary")
+                else:
+                    business_context_result = await business_context_agent.find_context(module, screen_name, source_hints)
             else:
                 business_context_result = await business_context_agent.find_context(module, screen_name, source_hints)
-        else:
-            business_context_result = await business_context_agent.find_context(module, screen_name, source_hints)
-        if "error" in business_context_result:
-            suffix = (" — no verified records; read-only search examples require real data."
-                      if is_composite_screen and project_analysis.get("create_form_confirmed") is False
-                      else " — using placeholder values.")
-            await send_log(ws, f"{tag}business context: {business_context_result['error']}{suffix}", "muted")
-            business_context = None
-        else:
-            preview = ", ".join(f"{k}={v!r}" for k, v in list(business_context_result.items())[:3])
-            await send_log(ws, f"{tag}business context found: {preview} — spot-check one of these against the DB if unsure.", "success")
-            business_context = business_context_result
+            if "error" in business_context_result:
+                suffix = (" — no verified records; read-only search examples require real data."
+                          if is_composite_screen and project_analysis.get("create_form_confirmed") is False
+                          else " — using placeholder values.")
+                await send_log(ws, f"{tag}business context: {business_context_result['error']}{suffix}", "muted")
+                business_context = None
+            else:
+                preview = ", ".join(f"{k}={v!r}" for k, v in list(business_context_result.items())[:3])
+                await send_log(ws, f"{tag}business context found: {preview} — spot-check one of these against the DB if unsure.", "success")
+                business_context = business_context_result
 
         if screen_spec_data and isinstance(project_analysis, dict) and "error" not in project_analysis:
             try:
@@ -1547,9 +1580,22 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                 for _k in ("screen_spec", "value_pool", "scenario_plan"):
                     project_analysis.pop(_k, None)
 
-        await send_log(ws, f"{tag}running test case agent...", "secondary")
+        _page = next(script_builder._pages(project_analysis), {})
+        if _filter_only:
+            await send_log(ws, f"{tag}building report-filter scenarios from the live scan "
+                               f"({len(report_filter_generation.verified_controls(project_analysis))} verified controls, "
+                               f"{len(report_filter_generation.selectable_controls(project_analysis))} with an exact live or DB-backed value).",
+                           "secondary")
+            if not report_filter_generation.selectable_controls(project_analysis):
+                _filter_rows = (_page.get("live_filter") or {}).get("criteria") or []
+                _had_choices = any(row.get("option_available") for row in _filter_rows if isinstance(row, dict))
+                _reason = ("picklist options were seen, but no exact selected display value was captured"
+                           if _had_choices else "no exact option value was available from the live picklists or DB context")
+                await send_log(ws, f"{tag}{_reason}; value-selection and Apply scenarios were omitted.", "secondary")
+        else:
+            await send_log(ws, f"{tag}running test case agent...", "secondary")
         _pass_info = None
-        test_cases = None
+        test_cases = _filter_feature if _filter_only else None
         _use_passes, _passes_why = feature_passes.applies(project_analysis.get("screen_spec") if isinstance(project_analysis, dict) else None, is_mm_screen)
         if _use_passes and not project_analysis.get("create_form_confirmed"):
             _use_passes, _passes_why = False, "no source-confirmed create form"
@@ -1604,18 +1650,23 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             else:
                 fallback = None if _requirements else feature_quality.build_read_only_search_fallback(
                     project_analysis, business_context, screen_name)
+                if not fallback:
+                    fallback = _filter_feature if not _requirements else None
                 if fallback and not feature_quality.read_only_findings(
                         fallback, project_analysis, project_context.get("source_files") or [], business_context):
                     test_cases = fallback
                     await send_log(ws, f"{tag}the read-only agent output was still invalid; built "
-                                   "list-search scenarios from the confirmed search control and business-context names.", "secondary")
+                                   + ("list-search scenarios from verified controls and business-context names."
+                                      if "I search the list" in fallback else
+                                      "report-filter scenarios from the live scan."), "secondary")
                 else:
                     raise ValueError("read-only scenarios could not be verified: "
                                      + "; ".join((remaining or _read_only_issues)[:3]))
 
         # screenspec: how many of the page's fields the scenarios really use (one repair pass when a field is unused).
         # Runs before the verification below, so any repaired rows are verified too.
-        if screen_spec_data and isinstance(project_analysis, dict) and project_analysis.get("screen_spec"):
+        if (not _filter_only and screen_spec_data and isinstance(project_analysis, dict)
+                and project_analysis.get("screen_spec")):
             try:
                 _cov = screen_spec.coverage_report(test_cases, screen_spec_data)
                 await send_log(
@@ -1685,7 +1736,7 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
         # scenarios. It needs the extended step vocabulary, so it runs for every screen that has a formjson spec.
         _fixer_unresolved_assertions = []
         _fixer_unresolved_actions = []
-        if _extended:
+        if _extended and not _filter_only:
             try:
                 from service import screen_behavior as _screen_behavior
                 _ff_behavior = (project_analysis.get("behavior") if isinstance(project_analysis, dict) else None) \
@@ -1707,6 +1758,12 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             except Exception:
                 logger.exception("%sfeature fixer failed - keeping the feature as it was", tag)
 
+        if _filter_feature and not _filter_only:
+            test_cases, _removed_filter = report_filter_generation.merge_feature(test_cases, _filter_feature)
+            await send_log(ws, f"{tag}added verified report-filter scenarios"
+                               + (f"; removed {_removed_filter} unsupported or action-only draft outline(s)"
+                                  if _removed_filter else "") + ".", "secondary")
+
         test_cases, added_views = feature_quality.add_verified_view_scenarios(test_cases, project_analysis)
         if added_views:
             await send_log(ws, f"{tag}added view scenarios from source-backed controls verified by the live scan: "
@@ -1722,6 +1779,8 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
         try:
             test_cases = script_builder.normalize_feature(test_cases, controls)
             generated_script = script_builder.build_script(project_analysis)
+            if _filter_feature:
+                generated_script = report_filter_generation.add_script_steps(generated_script, project_analysis)
             script_locked = True
             if _extended:
                 generated_script = await _add_extended_steps(
@@ -1736,10 +1795,14 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             live_views = next((page.get("live_views") for page in script_builder._pages(project_analysis)
                                if isinstance(page.get("live_views"), dict) and page["live_views"]), None)
             view_note = f" and {len(live_views)} verified view control(s)" if live_views else ""
-            await send_log(ws, f"{tag}script built from {len(controls)} verified form control(s) ({summary}){search_note}{view_note}.", "success")
-            if not controls and not live_search and not live_views:
+            filter_note = (f" and {len(report_filter_generation.verified_controls(project_analysis))} verified report filter control(s)"
+                           if _filter_feature else "")
+            await send_log(ws, f"{tag}script built from {len(controls)} verified form control(s) ({summary}){search_note}{view_note}{filter_note}.", "success")
+            if not controls and not live_search and not live_views and not _filter_feature:
                 await send_log(ws, f"{tag}no verified data-cy found for this screen - field steps will use the QC naming convention.", "muted")
         except Exception:
+            if _filter_feature:
+                raise  # verified filter steps must never fall back to guessed agent locators
             logger.exception("%sscript builder failed - falling back to the script agent", tag)
             await send_log(ws, f"{tag}code-built script failed - falling back to the script agent...", "muted")
         if not script_locked:
@@ -1762,9 +1825,13 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
             tag, test_cases, generated_script, automation_contract,
             controls=controls if script_locked else None, script_locked=script_locked, extended=_extended,
         )
+        if _filter_feature and step_checker.has_critical(step_findings):
+            raise ValueError("verified report-filter steps did not match the generated script")
 
         # scenarios / values / comment lines the user asked for: make sure they are really in the files
         test_cases, generated_script = await _enforce_user_requirements(ws, tag, _plan, test_cases, generated_script)
+
+        report_filter_generation.validate_feature(test_cases, project_analysis)
 
         test_cases = feature_quality.normalize_read_only_search_steps(test_cases, project_analysis)
         _read_only_issues = feature_quality.read_only_findings(

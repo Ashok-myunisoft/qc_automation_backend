@@ -529,6 +529,38 @@ Then("I navigate through the following path {string} -> {string} -> {string}", (
   dismissPopups();                                  // popups after opening the screen
 });
 
+Then("I navigate through the following path {string} -> {string} -> {string} -> {string}", (module, menu, submenu, screen) => {
+  dismissPopups();                                  // popups left over from login
+  cy.get('[data-cy="ModuleList"]').should('be.visible').and('not.be.disabled').dblclick();
+  cy.get(`[data-cy="${navDataCy(module, 0, 'Module')}"] > .card-image`).scrollIntoView().should('be.visible').click();
+  dismissPopups();                                  // popups after opening the module
+  cy.get(`[data-cy="${navDataCy(menu, 1, 'MenuFolder0')}"] > .menu-item`).scrollIntoView().should('be.visible').click({ force: true });
+  dismissPopups();                                  // popups after opening the first menu folder
+  cy.get(`[data-cy="${navDataCy(submenu, 2, 'MenuFolder1')}"] > .menu-item`).scrollIntoView().should('be.visible').click({ force: true });
+  dismissPopups();                                  // popups after opening the second menu folder
+  cy.get(`[data-cy="${navDataCy(screen, 3, 'MenuData2')}"] > .menu-item`).scrollIntoView().should('be.visible').click({ force: true });
+  dismissPopups();                                  // popups after opening the screen
+});
+
+// Five or more levels: the live menu supplies every folder and its exact
+// data-cy. Keep the existing short-path steps above for older feature files.
+Then(/^I navigate through the following path ("[^"]+"(?: -> "[^"]+"){4,})$/, (quotedPath) => {
+  const labels = [...quotedPath.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  dismissPopups();
+  cy.get('[data-cy="ModuleList"]').should('be.visible').and('not.be.disabled').dblclick();
+  cy.get(`[data-cy="${navDataCy(labels[0], 0, 'Module')}"] > .card-image`).scrollIntoView().should('be.visible').click();
+  dismissPopups();
+  for (let index = 1; index < labels.length - 1; index++) {
+    cy.get(`[data-cy="${navDataCy(labels[index], index, 'MenuFolder' + (index - 1))}"] > .menu-item`)
+      .scrollIntoView().should('be.visible').click({ force: true });
+    dismissPopups();
+  }
+  const last = labels.length - 1;
+  cy.get(`[data-cy="${navDataCy(labels[last], last, 'MenuData' + (last - 1))}"] > .menu-item`)
+    .scrollIntoView().should('be.visible').click({ force: true });
+  dismissPopups();
+});
+
 // ---- buttons ----
 Then("I click the Add New button", () => {
   clickAction('addNew');

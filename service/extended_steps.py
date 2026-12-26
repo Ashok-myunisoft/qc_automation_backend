@@ -38,8 +38,20 @@ I switch to the "<View>" view / I should see the "<View>" view
 I should see the empty state "<Message>"
 I remember the number shown for "<Label>" / the number shown for "<Label>" should have changed by "<Delta>"'''
 
+REPORT_FILTER_VOCAB = '''I open the report filter / I close the report filter
+the report filter should be open / the report filter should be closed
+I should see the "<Filter>" report filter control
+I select an available option in the "<Filter>" report filter control
+the "<Filter>" report filter control should show the selected option
+I select one available option in each verified report filter control
+each selected report filter control should show its new option
+I apply the report filter / I clear the report filter
+the "<Filter>" report filter control should be empty'''
+
 BASE_VOCAB = '''I navigate through the following path "<Module>" -> "<Screen>"
 I navigate through the following path "<Module>" -> "<Menu>" -> "<Screen>"
+I navigate through the following path "<Module>" -> "<Menu>" -> "<Submenu>" -> "<Screen>"
+I navigate through the following path "<Module>" -> "<Menu1>" -> "<Menu2>" -> "<Menu3>" -> "<Screen>"    (repeat menu folders for deeper paths)
 I click the Add New button
 I click the save button
 I click the Update button
@@ -56,12 +68,12 @@ I should see a confirmation message "<ExpectedResult>"'''
 
 
 def step_vocabulary() -> str:
-    return BASE_VOCAB + "\n" + EXTENDED_VOCAB
+    return BASE_VOCAB + "\n" + EXTENDED_VOCAB + "\n" + REPORT_FILTER_VOCAB
 
 
 _Q = r'"[^"]*"'
 _VOCAB_PATTERNS = [re.compile(p) for p in (
-    r'I navigate through the following path ' + _Q + r'(?: -> ' + _Q + r'){1,2}',
+    r'I navigate through the following path ' + _Q + r'(?: -> ' + _Q + r')+',
     r'I click the (?:Add New|save|Update|Edit|Delete|Reset|Close) button',
     r'I select ' + _Q + r' in the ' + _Q + r' (?:picklist|combobox|radio) field',
     r'I enter ' + _Q + r' in the ' + _Q + r' (?:input|date|textarea|new record) field',
@@ -89,6 +101,14 @@ _VOCAB_PATTERNS = [re.compile(p) for p in (
     r'I should see the empty state ' + _Q,
     r'I remember the number shown for ' + _Q,
     r'the number shown for ' + _Q + r' should have changed by ' + _Q,
+    r'I (?:open|close|apply|clear) the report filter',
+    r'the report filter should be (?:open|closed)',
+    r'I should see the ' + _Q + r' report filter control',
+    r'I select an available option in the ' + _Q + r' report filter control',
+    r'the ' + _Q + r' report filter control should show the selected option',
+    r'I select one available option in each verified report filter control',
+    r'each selected report filter control should show its new option',
+    r'the ' + _Q + r' report filter control should be empty',
 )]
 
 

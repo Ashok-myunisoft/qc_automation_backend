@@ -124,6 +124,7 @@ same way, so one definition can serve every scenario:
 
   I navigate through the following path "<Module>" -> "<Screen>"
   I navigate through the following path "<Module>" -> "<Menu>" -> "<Screen>"
+  I navigate through the following path "<Module>" -> "<Menu1>" -> "<Menu2>" -> "<Screen>"
   I click the Add New button
   I click the save button
   I click the Update button
@@ -513,22 +514,15 @@ For every DELETE scenario, the step sequence must be:
       in the Project Analysis):
         I navigate through the following path "<Module>" -> "<Screen>"
 
-    * Module -> Menu/Submenu -> Screen (the Project Analysis shows an
-      intermediate menu, folder, or submenu level between the module and
-      the screen — this is common, not an edge case; do not collapse it
-      down to a 2-level path just because that's the more familiar shape):
+    * Module -> one or more menu folders -> Screen (include every folder
+      shown in the Project Analysis; do not collapse any level):
         I navigate through the following path "<Module>" -> "<Menu>" -> "<Screen>"
+        I navigate through the following path "<Module>" -> "<Menu1>" -> "<Menu2>" -> "<Screen>"
 
-  Use whichever arity the Project Analysis actually shows for THIS screen
-  — 2 parts or 3 parts — and never pad a real 2-level path to 3, and never
-  collapse a real 3-level path down to 2. Keep that same arity and exact
+  Use the exact number of levels the Project Analysis shows for THIS screen.
+  Do not add or drop folders. Keep that same path and exact
   phrasing consistent across every scenario in the one feature file you're
-  generating (including inside every Rule block, for a tabbed screen),
-  since ScriptGenerateAgent (the next agent in the pipeline) implements
-  exactly one navigation step handler per feature, matching whichever
-  arity your Background step uses — a feature that mixes both shapes, or
-  uses the wrong one for what the Project Analysis actually shows, will
-  fail at that step.
+  generating (including inside every Rule block, for a tabbed screen).
 
 
 #SCENARIO OUTLINE FORMAT (MANDATORY — EVERY SCENARIO)

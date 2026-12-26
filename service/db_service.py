@@ -225,3 +225,14 @@ def get_sample_values(table_name: str, column_name: str, limit: int = 10) -> lis
     )
     rows = _query(sql)
     return [r["value"] for r in rows]
+
+
+def value_exists(table_name: str, column_name: str, value: str) -> bool:
+    """Check one displayed value without exporting a whole lookup column."""
+    if not _table_exists(table_name) or not _column_exists(table_name, column_name):
+        return False
+    rows = _query(
+        f"SELECT TOP (1) 1 AS found FROM [{table_name}] WHERE [{column_name}] = %s",
+        (value,),
+    )
+    return bool(rows)

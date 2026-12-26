@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ from agent_framework.openai import OpenAIChatCompletionClient
 from dotenv import load_dotenv
 
 from service import db_service
+from service import report_filter_db_context
 from service import token_usage
 
 load_dotenv()
@@ -93,6 +95,7 @@ class BusinessContextAgent:
             instructions=self.instructions,
         )
 
+
     async def find_context(self, module: str, screen: str, source_hints: list[str]) -> dict:
         """source_hints: strings pulled from the screen's real source/step
         defs — API route fragments, form field names, data-cy attributes.
@@ -118,3 +121,7 @@ source_hints:
 
         logger.info("BusinessContextAgent.find_context module=%r screen=%r -> %r", module, screen, result)
         return result
+
+    async def find_filter_context(self, module: str, screen: str, criteria: list[dict]) -> list[dict]:
+        """Use local DB schema and values for dashboard pickers; no model call."""
+        return await asyncio.to_thread(report_filter_db_context.find_candidates, criteria)

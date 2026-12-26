@@ -18,6 +18,7 @@ from typing import Awaitable, Callable
 from dotenv import load_dotenv
 
 from service.cypress_runner import acquire_slot_blocking, release_slot
+from service import runtime_filter
 
 load_dotenv()
 
@@ -126,7 +127,13 @@ def has_unresolved_fields(project_analysis: dict) -> bool:
 # The QC team's own login flow, copied as-is. Used only by the scan.
 _LOGIN_BLOCK = r"""
 beforeEach(() => {
+  // Install the report-filter response capture AFTER login. A broad
+  // cy.intercept('**/*') active during login interferes with the app's
+  // bootstrap requests on newer ERP builds, so the login shell never
+  // finishes rendering. Every report-criteria request fires during screen
+  // navigation (post-login), so capturing from here loses nothing.
   loginSession();
+  installReportFilterCapture();
 });
 
 function loginSession() {
@@ -134,19 +141,55 @@ function loginSession() {
     timeout: 120000,
     failOnStatusCode: false,
   });
+  // The new ERP build can sit on a "Loading" splash for a while before any
+  // login control renders. Wait for the login UI to be ready - either an input
+  // is already shown, or the landing "Log in" button that opens the panel -
+  // before deciding what to do, so a slow first paint does not race the logic.
+  cy.get('[data-cy="Username-Input"], [data-cy="Database-Input"], .login-btn', { timeout: 120000 })
+    .should('exist');
+  // The ERP can land on either of two login states: a fresh one that asks for
+  // the database first, or a "Connected Server" state that remembers the
+  // server and goes straight to username/password. Open the login panel only
+  // when neither input is present yet.
   cy.get('body').then($body => {
-    if ($body.find('[data-cy="Database-Input"]').length === 0) {
-      cy.get('.login-btn', { timeout: 60000 }).click();
+    if ($body.find('[data-cy="Username-Input"]').length === 0
+        && $body.find('[data-cy="Database-Input"]').length === 0
+        && $body.find('.login-btn').length) {
+      cy.get('.login-btn').first().click();
     }
   });
-  cy.get('[data-cy="Database-Input"]', { timeout: 30000 })
-    .should('be.visible')
-    .type(creds.dbName);
-  cy.get('.btn-submit').click();
+  // Wait for whichever field the login panel renders before deciding the flow;
+  // the two states render at different speeds, so branching too early races the
+  // username field and wrongly takes the database path.
+  cy.get('[data-cy="Username-Input"], [data-cy="Database-Input"]', { timeout: 60000 }).should('exist');
+  // Enter the server/database and Continue only on the fresh flow; the
+  // remembered flow skips straight to the username field. The Continue
+  // (.btn-submit) step connects to the server asynchronously and does not
+  // always advance on the first click, so re-click it until the username
+  // field actually renders rather than clicking once and waiting blindly.
+  cy.get('body').then($body => {
+    if ($body.find('[data-cy="Username-Input"]').length === 0) {
+      cy.get('[data-cy="Database-Input"]', { timeout: 30000 })
+        .should('be.visible')
+        .clear()
+        .type(creds.dbName);
+      cy.wait(500);
+      const advanceToUsername = (tries) => cy.get('body').then($panel => {
+        if ($panel.find('[data-cy="Username-Input"]').length || tries <= 0) return;
+        const submit = $panel.find('.btn-submit').filter(':visible');
+        if (submit.length) cy.wrap(submit.first()).click({ force: true });
+        return cy.wait(3000).then(() => advanceToUsername(tries - 1));
+      });
+      return advanceToUsername(6);
+    }
+  });
+  // The remembered flow pre-fills the username, so clear before typing.
   cy.get('[data-cy="Username-Input"]', { timeout: 90000 })
     .should('be.visible')
+    .clear()
     .type(creds.userName);
   cy.get('[data-cy="Password-Input"]')
+    .clear()
     .type(creds.password, { log: false });
   cy.get('.signin-button').click();
   cy.wait(5000);
@@ -156,11 +199,15 @@ function loginSession() {
 _SCAN_STEPS = r"""
 import { Given, When, Then } from "@badeball/cypress-cucumber-preprocessor";
 const creds = Cypress.env('TestConnections').UILogin;
+const appErrors = [];
 
 // The ERP page sometimes throws errors of its own (not Cypress errors). They
 // must not stop the scan, which only reads attributes from the page.
-Cypress.on('uncaught:exception', () => false);
-""" + _LOGIN_BLOCK + r"""
+Cypress.on('uncaught:exception', (error) => {
+  if (appErrors.length < 5) appErrors.push(String(error && error.message || error).slice(0, 200));
+  return false;
+});
+""" + runtime_filter.PREAMBLE + _LOGIN_BLOCK + r"""
 // Finds the element whose data-cy is "<label><suffix>", ignoring case, spaces and
 // punctuation, so folder-style names ("advancepayment") still find "Advance Payment".
 function scanFind(suffix, label) {
@@ -180,9 +227,9 @@ function scanFind(suffix, label) {
 // passes with nothing on screen - so it does nothing on a screen with no popups
 // and copes with a screen that shows many. Each popup's text is logged, never
 // hidden: a popup on load usually means a failed API call.
-function dismissPopups({ quietMs = 1500, max = 15 } = {}) {
-  const next = (n) => {
-    if (n >= max) return;
+function dismissPopups({ quietMs = 1500, max = 15, quietChecks = 2 } = {}) {
+  const next = (n, quiet) => {
+    if (n >= max || quiet >= quietChecks) return;
     cy.wait(quietMs);                               // popups arrive late: wait for a quiet moment
     cy.get('body').then(($body) => {
       const $dialog = $body.find('.cdk-overlay-pane .mat-mdc-dialog-container').filter(':visible').first();
@@ -202,12 +249,13 @@ function dismissPopups({ quietMs = 1500, max = 15 } = {}) {
         Cypress.log({ name: 'popup', message: msg || 'dismissed dialog' });
         const $button = $target.closest('button');
         cy.wrap($button.length ? $button : $target).click({ force: true });
-        next(n + 1);                              // check again: another popup may have appeared
+        next(n + 1, 0);                           // check again: another popup may have appeared
         return;
       }
+      next(n + 1, quiet + 1);                     // allow a late dialog to arrive
     });
   };
-  next(0);
+  next(0, 0);
 }
 
 // ---- finding the screen in the REAL menu ---------------------------------------
@@ -420,6 +468,7 @@ function findAndOpen(screen, hints, st) {
         navState.pathDataCy = pathNodes(nodes, idx).map((n) => n.dataCy);
         navState.matchedBy = "exact";
         navState.matchedName = nodes[idx].label;
+        reportFilterResponses.length = 0;
         clickNode(nodes[idx].el);
         return;
       }
@@ -483,6 +532,7 @@ function findAndOpen(screen, hints, st) {
         navState.candidates = ranked.slice(0, 5).map((r) => ({ name: nodes[r.idx].label, score: Math.round(r.score * 100) / 100 }));
         navState.menuItems = items.map((i) => i.name).slice(0, 300);
         Cypress.log({ name: "menu", message: `no menu item is named "${screen}" - opening the most similar one: "${chosen.name}"` });
+        reportFilterResponses.length = 0;
         clickNode(chosen.el);
         return;
       }
@@ -585,6 +635,7 @@ Then("I prepare the Material Management form", () => {
 
 Then("I collect the data-cy attributes", () => {
   cy.wait(4000);
+  dismissPopups({ quietMs: 1200, max: 12, quietChecks: 3 });
   const formTabs = 'form mat-tab-group, mat-tab-group.FormsTabGroup';
   const elements = [];
   const seen = new Set();
@@ -650,8 +701,20 @@ Then("I collect the data-cy attributes", () => {
     });
   }).then(() => {
     const doc = Cypress.$('body')[0].ownerDocument;
+    const diagnostics = {
+      total_data_cy: doc.querySelectorAll('[data-cy]').length,
+      reachable_data_cy: Array.from(doc.querySelectorAll('[data-cy]')).filter(nodeIsReachable).length,
+      filter_hosts: doc.querySelectorAll('gb-filter').length,
+      visible_filter_openers: Cypress.$(doc).find('gb-filter .filterbutton').filter(':visible').length,
+      selected_tab: String(Cypress.$(doc).find('.tab-menu .isTabActive, .tab-menu .active, [role="tab"][aria-selected="true"]').first().text() || '').replace(/\s+/g, ' ').trim().slice(0, 100),
+      module_button_reason: doc.querySelector('[data-cy="ModuleList"]') ? hiddenNodeReason(doc.querySelector('[data-cy="ModuleList"]')) : 'absent',
+      filter_button_reason: doc.querySelector('gb-filter .filterbutton') ? hiddenNodeReason(doc.querySelector('gb-filter .filterbutton')) : 'absent',
+      overlay: visibleOverlaySummary(doc),
+    };
     cy.writeFile(Cypress.env("SCAN_OUT"), {
       url: doc.location.href, elements: elements, tabs_scanned: [...new Set(tabsScanned)],
+      app_errors: appErrors,
+      diagnostics,
       entry_form_opener: entryFormOpener,
       navigation: { module: navState.module, module_data_cy: navState.moduleDataCy,
                     path: navState.path, path_data_cy: navState.pathDataCy, matched_by: navState.matchedBy,
@@ -660,7 +723,7 @@ Then("I collect the data-cy attributes", () => {
     });
   });
 })
-"""
+""" + runtime_filter.SCAN_STEPS
 
 
 def _feature_text(module: str, screen: str, is_mm: bool = False) -> str:
@@ -681,6 +744,7 @@ def _feature_text(module: str, screen: str, is_mm: bool = False) -> str:
         "  Scenario: collect data-cy attributes\n"
         f"{prepare}"
         "    Then I collect the data-cy attributes\n"
+        "    And I inspect live report filters\n"
     )
 
 
@@ -836,6 +900,9 @@ def _run_scan_locked(module: str, screen: str, nav: list[str], is_mm: bool = Fal
             "--config", ",".join(config_pairs),
             "--env", json.dumps(env_payload),
         ]
+        browser = os.getenv("SCAN_BROWSER", "").strip()
+        if browser:
+            cmd.extend(["--browser", browser])
         env = {**os.environ, "FORCE_COLOR": "0", "NO_COLOR": "1"}
         # Electron must start as a browser. Development shells can inherit this
         # VS Code/Codex variable, which makes Cypress' Electron exit before the
@@ -852,16 +919,38 @@ def _run_scan_locked(module: str, screen: str, nav: list[str], is_mm: bool = Fal
                 data = json.loads(out_file.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as e:
                 return None, f"scan result unreadable ({e})"
+            if code != 0:
+                return None, _failure_reason(output, password, timed_out, timeout, code)
             elements = [e for e in (data.get("elements") or []) if isinstance(e, dict) and e.get("data_cy")]
-            if not elements:
-                return None, "page opened but no data-cy attributes were found on it"
+            report_filter = runtime_filter.reconcile(data.get("report_filter"), screen)
+            if not elements and not runtime_filter.usable(report_filter):
+                meta = report_filter if isinstance(report_filter, dict) else {}
+                where = str(meta.get("url") or data.get("url") or "").strip()
+                title = str(meta.get("title") or "").strip()
+                errors = [str(item)[:160] for item in (data.get("app_errors") or [])[:2]]
+                nav_found = data.get("navigation") or {}
+                diag = data.get("diagnostics") or {}
+                detail = f" (url={where}, title={title!r})" if where or title else ""
+                if nav_found:
+                    detail += f"; navigation={nav_found.get('matched_by')}: {nav_found.get('path')}"
+                if diag:
+                    detail += (f"; DOM data-cy={diag.get('total_data_cy')}, reachable={diag.get('reachable_data_cy')}, "
+                               f"gb-filter={diag.get('filter_hosts')}, filter openers={diag.get('visible_filter_openers')}")
+                    detail += (f"; ModuleList={diag.get('module_button_reason')}; "
+                               f"filter={diag.get('filter_button_reason')}; overlay={diag.get('overlay')}")
+                if errors:
+                    detail += f"; application errors: {' | '.join(errors)}"
+                return None, "page opened but no data-cy attributes or live report filter were found on it" + detail
             return {
                 "module": module, "screen": screen, "navigation": nav, "mm": is_mm,
                 "scanned_at": datetime.now(timezone.utc).isoformat(),
                 "url": data.get("url"), "elements": elements,
                 "entry_form_opener": data.get("entry_form_opener") or "",
+                "app_errors": data.get("app_errors") or [],
+                "diagnostics": data.get("diagnostics") or {},
                 "tabs_scanned": data.get("tabs_scanned") or [],
                 "found_navigation": data.get("navigation") or {},
+                "report_filter": report_filter,
             }, ""
         return None, _failure_reason(output, password, timed_out, timeout, code)
     except Exception as e:  # never let a scan problem reach Generate
@@ -918,7 +1007,7 @@ def _load_cache(key: str) -> dict | None:
         if not path.exists() or (time.time() - path.stat().st_mtime) > ttl_hours * 3600:
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if data.get("elements") else None
+        return data if data.get("elements") or runtime_filter.usable(data.get("report_filter")) else None
     except (OSError, json.JSONDecodeError):
         return None
 
@@ -1003,9 +1092,6 @@ def _apply_found_navigation(page: dict, scan: dict) -> str:
         return ""
     names = [module] + path
     observed_selectors = [str(found.get("module_data_cy") or "")] + [str(v or "") for v in found.get("path_data_cy") or []]
-    if len(names) not in (2, 3):
-        return (f"the real menu path has {len(names)} levels ({' > '.join(names)}); the test steps "
-                f"only support 2 or 3, so the navigation was left as it was.")
     old = _clean_path(page.get("navigation_path"))
     hops = []
     for i, name in enumerate(names):
@@ -1028,6 +1114,20 @@ def _apply_found_navigation(page: dict, scan: dict) -> str:
     if [_norm(x) for x in old] == [_norm(x) for x in names] and old == names:
         return ""
     return f"navigation is {' > '.join(names)} (the analysis had guessed {' > '.join(old) or 'nothing'})."
+
+
+def _has_exact_navigation(scan: dict, module: str, screen: str) -> bool:
+    """A menu path can be trusted even when a screen's controls fail to load."""
+    found = scan.get("found_navigation") or {}
+    path = found.get("path") or []
+    selectors = found.get("path_data_cy") or []
+    return bool(
+        found.get("matched_by") == "exact"
+        and _norm(found.get("module")) == _norm(module)
+        and path and _norm(path[-1]) == _norm(screen)
+        and found.get("module_data_cy")
+        and len(selectors) == len(path) and all(selectors)
+    )
 
 
 def _page_labels(project_analysis: dict) -> list[str]:
@@ -1126,15 +1226,20 @@ def _live_view_elements(project_analysis: dict, scan: dict) -> dict[str, dict]:
 
 
 def _scan_usable(project_analysis: dict, scan: dict) -> bool:
-    """An exact menu match can confirm read-only search or view controls."""
+    """An exact menu match can confirm a view-only report filter as well as controls."""
     found, _total = _scan_fit(project_analysis, scan)
     if found:
         return True
     navigation = scan.get("found_navigation") or {}
-    return bool(project_analysis.get("create_form_confirmed") is False
-                and navigation.get("matched_by") == "exact"
-                and (_live_search_element(project_analysis, scan)
-                     or len(_live_view_elements(project_analysis, scan)) >= 2))
+    return bool(
+        project_analysis.get("create_form_confirmed") is False
+        and navigation.get("matched_by") == "exact"
+        and (
+            runtime_filter.usable(scan.get("report_filter"))
+            or _live_search_element(project_analysis, scan)
+            or len(_live_view_elements(project_analysis, scan)) >= 2
+        )
+    )
 
 
 def _mark_fixed_fields(project_analysis: dict, page: dict, groups: dict) -> list[str]:
@@ -1354,13 +1459,29 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
 
     key = _cache_key(module, screen, scan_nav, is_mm, _source_signature(source_files, project_analysis))
     scan = _load_cache(key)
+    navigation_only_scan = None
+
+    async def preserve_exact_navigation() -> None:
+        if not navigation_only_scan:
+            return
+        page = _first_page(project_analysis)
+        note = _apply_found_navigation(page, navigation_only_scan)
+        if note:
+            await say(f"data-cy scan: {note}", "secondary")
+        failed_filter = navigation_only_scan.get("report_filter") or {}
+        if failed_filter.get("opener_count") and not runtime_filter.usable(failed_filter):
+            page["live_filter_scan_failed"] = "filter opened or was offered, but its controls were not verified"
+
     if scan and not _scan_usable(project_analysis, scan):
+        if _has_exact_navigation(scan, module, screen):
+            navigation_only_scan = scan
         scan = None  # an old scan of the menu or another page cannot verify this screen
     if scan:
         await say(f"data-cy scan: using saved scan from {str(scan.get('scanned_at', ''))[:16]} "
                   f"({len(scan.get('elements') or [])} element(s)).", "secondary")
     else:
         if _fail_until.get(key, 0) > time.time():
+            await preserve_exact_navigation()
             await say("data-cy scan skipped: it failed recently for this screen - retrying later.", "muted")
             return
         kind = "MM screen: will also pick the first Biz Transaction Type" if is_mm else "normal screen"
@@ -1412,11 +1533,14 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
                     reason = (f"no menu item is named '{screen}' and none of the closest ones looks like this screen - "
                               f"tried {', '.join(tried)}")
             if scan is not None:
+                if _has_exact_navigation(scan, module, screen):
+                    navigation_only_scan = scan
                 found, total = _scan_fit(project_analysis, scan)
                 if total and not _scan_usable(project_analysis, scan):
                     scan = None
                     reason = f"the menu opened, but none of this screen's {total} fields rendered on the page"
         if scan is None:
+            await preserve_exact_navigation()
             cooldown = _int("SCAN_FAIL_COOLDOWN_MINUTES", 30)
             if cooldown > 0 and not str(reason).startswith(_BUSY_PREFIX):   # being busy is not the screen's fault
                 _fail_until[key] = time.time() + cooldown * 60
@@ -1425,7 +1549,9 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
             return
         _save_cache(key, scan)
 
+    scan["report_filter"] = runtime_filter.reconcile(scan.get("report_filter"), screen)
     page = _first_page(project_analysis)
+    page.pop("live_filter_scan_failed", None)
     page["live_scanned_tabs"] = list(scan.get("tabs_scanned") or [])
     # A list search may put data-cy on a wrapper while the nested input has
     # none. Keep this as an action capability, never as a verified form field.
@@ -1442,6 +1568,21 @@ async def scan_and_merge(project_analysis: dict, module: str, screen: str, log: 
         if views:
             page["live_views"] = views
     stats = merge_scan_into_analysis(project_analysis, scan)
+    if (scan["report_filter"].get("opener_count")
+            and not runtime_filter.usable(scan["report_filter"])):
+        page["live_filter_scan_failed"] = "filter opened or was offered, but its controls were not verified"
+    if runtime_filter.usable(scan.get("report_filter")):
+        report_filter = scan["report_filter"]
+        page["live_filter"] = report_filter
+        criteria = report_filter.get("criteria") or []
+        verified = sum(bool(item.get("data_cy")) for item in criteria if item.get("rendered"))
+        unmatched = sum(not item.get("rendered") for item in criteria)
+        await say(
+            f"live report filter: {runtime_filter.field_count(report_filter)} rendered field(s), "
+            f"{runtime_filter.response_array_count(report_filter)} runtime criteria item(s), "
+            f"{verified} with data-cy" + (f", {unmatched} not rendered" if unmatched else "") + ".",
+            "success",
+        )
     if page.get("live_search"):
         # A source-analysis searchTerm is an action parameter, not an input
         # whose data-cy must match its name. The live wrapper verifies the

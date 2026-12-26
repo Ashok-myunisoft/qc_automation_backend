@@ -120,7 +120,9 @@ def build_prefix(project_context: dict, project_analysis: dict, spec: dict, fact
     calc_text = _calculated_block(facts)
     nav = ""
     page = ((project_analysis.get("modules") or [{}])[0].get("pages") or [{}])[0]
-    path = [p for p in page.get("navigation_path") or [] if isinstance(p, str)]
+    path = [str(p.get("hop_label") or "").strip() if isinstance(p, dict) else str(p).strip()
+            for p in page.get("navigation_path") or [] if isinstance(p, (dict, str))]
+    path = [p for p in path if p]
     if path:
         nav = "NAVIGATION: the Background step is  I navigate through the following path " + " -> ".join(f'"{p}"' for p in path)
     return "\n\n".join([

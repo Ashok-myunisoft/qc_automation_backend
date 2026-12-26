@@ -256,10 +256,10 @@ The feature's Background will always contain a step shaped like:
 
   I navigate through the following path "<Module>" -> "<Screen>"
 
-(sometimes with an extra intermediate menu level: "<Module>" -> "<Menu>" ->
-"<Screen>"). Implement whichever arity actually appears in the feature you
-were given — write ONE Given/Then handler matching that exact number of
-{string} parameters, using the app's real module/menu-tile UI. Wait on the
+(with one or more intermediate menu folders when the live path has them).
+Implement the exact arity in the feature you were given — write ONE Given/Then
+handler with one {string} parameter per path level, using the app's real
+module/menu-tile UI. Wait on the
 actual readiness of each element via `.should('be.visible')` /
 `.should('not.be.disabled')` before interacting with it — do NOT insert a
 fixed `cy.wait(<ms>)` before or between these steps; the `.should(...)`
@@ -304,14 +304,13 @@ function dismissPopups({ quietMs = 1500, max = 15 } = {}) {
   cy.get(`[data-cy="${String(screen).replace(/[^a-z0-9]/gi, '')}-MenuData0"] > .menu-item`).scrollIntoView().should('be.visible').click()
   dismissPopups()
 
-(insert an intermediate menu-expand step between module and screen clicks
-if the feature's navigation step has 3 parameters instead of 2.)
+(insert one menu-expand step per intermediate folder between the module and
+screen clicks; the screen data-cy suffix is MenuData<N> where N is the number
+of intermediate folders.)
 
-Do not collapse this into a single hardcoded selector, and do not drop
-either parameter — the module and the screen are two DIFFERENT real
-things (e.g. "Costing" the module vs. "Cost Analysis" the specific screen
-inside it) and must stay two separate {string} parameters feeding two
-separate clicks, exactly as shown above, never merged into one.
+Do not collapse the path into a single hardcoded selector. The module, every
+menu folder, and the screen are separate real controls; keep each as its own
+{string} parameter and click them in path order.
 
 
 #FIELD STEPS (HANDLED BY THE QC TEMPLATES)

@@ -1317,7 +1317,7 @@ def _p_visibility(items, ctx):
 # =========================================================================== second round of repairs
 # (navigation, forms that never open, invented / empty / not-yet-saved records, update flow, clean-up)
 def _nav_text(ctx) -> str:
-    if len(ctx.nav) in (2, 3):
+    if len(ctx.nav) >= 2:
         return "I navigate through the following path " + " -> ".join(f'"{n}"' for n in ctx.nav)
     return ""
 

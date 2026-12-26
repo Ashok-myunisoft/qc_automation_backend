@@ -13,6 +13,21 @@ def _label(value: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", value).replace("_", " ").replace("-", " ").strip()
 
 
+def catalog_label(directory: str, folder: str) -> str:
+    """Use a dashboard's screen name rather than its implementation suffix."""
+    if "/dashboard/" not in directory.lower() or not folder.lower().endswith("dashboard"):
+        return _label(folder)
+    name = _label(folder[:-len("dashboard")])
+    # Some Angular folders are all lowercase, so their final descriptive word
+    # has no case boundary (budgetanalysisdashboard, ctcstatusdashboard, ...).
+    if " " not in name:
+        for suffix in ("analysis", "status", "list", "stage", "order"):
+            if name.lower().endswith(suffix) and len(name) > len(suffix):
+                name = f"{name[:-len(suffix)]} {name[-len(suffix):]}"
+                break
+    return " ".join(word[:1].upper() + word[1:] for word in name.split())
+
+
 def discover_sources(tree: list[str]) -> dict[tuple[str, str], tuple[str, list[str], str, str]]:
     """Find parent folders with at least two immediate child component pairs.
 

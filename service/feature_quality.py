@@ -1110,7 +1110,7 @@ def build_read_only_search_fallback(project_analysis: dict, business_context: di
         return None
     nav = [hop.get("hop_label") if isinstance(hop, dict) else str(hop)
            for hop in pages[0].get("navigation_path") or []]
-    if len(nav) not in (2, 3) or not all(nav):
+    if len(nav) < 2 or not all(nav):
         return None
     entity = re.sub(r"(?:directory|dashboard|list|grid|report|overview|screen)$", "", _n(screen_name))
     if not entity or not isinstance(business_context, dict):
@@ -1252,7 +1252,7 @@ def read_only_findings(feature_text: str, project_analysis: dict,
                            or any(re.search(r"\bclear\b", condition, re.I) for condition in conditions))
         if search_claim and not has_search:
             findings.append(f'{scenario.title}: search action is missing before the result assertion')
-        if clear_claim and not has_clear:
+        if clear_claim and search_claim and not has_clear:
             findings.append(f'{scenario.title}: clear-search action is missing before the result assertion')
         if len(steps) != len(dict.fromkeys(steps)):
             findings.append(f'{scenario.title}: the same step appears more than once')

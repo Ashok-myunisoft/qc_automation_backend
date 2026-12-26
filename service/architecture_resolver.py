@@ -571,21 +571,30 @@ async def resolve_source_screen_precise(tree: list[str], module: str, screen: st
     direct = resolve_source_screen_component_exact(tree, module, screen)
     if direct:
         return direct
-    near_direct = resolve_source_screen_component_near(tree, module, screen)
-    if near_direct:
-        return near_direct
     composites = composite_screens.discover_sources(tree)
     owner, wanted = source_screen_discovery.project_key(module), _normalize(screen)
     composite = composites.get((owner, wanted))
     composite_method = "composite-folder"
     if not composite:
-        # Menu labels and repository folders sometimes differ by one character.
-        # Accept only a strong, unique match inside the selected source module.
-        nearby = sorted(((_similarity(wanted, name), item) for (project, name), item in composites.items()
-                         if project == owner), key=lambda hit: hit[0], reverse=True)
-        if nearby and nearby[0][0] >= 0.92 and (len(nearby) == 1 or nearby[0][0] - nearby[1][0] >= 0.08):
-            composite = nearby[0][1]
-            composite_method = "composite-folder-near-match"
+        labelled = [item for (project, _name), item in composites.items()
+                    if project == owner and _normalize(composite_screens.catalog_label(item[0], item[3])) == wanted]
+        if len(labelled) == 1:
+            composite = labelled[0]
+            composite_method = "composite-menu-label"
+    if composite:
+        directory, files, _module_label, _screen_label = composite
+        return ResolvedSource(dir=directory, files=files, confidence=1.0,
+                              ambiguous=False, resolved_by=composite_method)
+    near_direct = resolve_source_screen_component_near(tree, module, screen)
+    if near_direct:
+        return near_direct
+    # Menu labels and repository folders sometimes differ by one character.
+    # Accept only a strong, unique match inside the selected source module.
+    nearby = sorted(((_similarity(wanted, name), item) for (project, name), item in composites.items()
+                     if project == owner), key=lambda hit: hit[0], reverse=True)
+    if nearby and nearby[0][0] >= 0.92 and (len(nearby) == 1 or nearby[0][0] - nearby[1][0] >= 0.08):
+        composite = nearby[0][1]
+        composite_method = "composite-folder-near-match"
     if composite:
         directory, files, _module_label, _screen_label = composite
         return ResolvedSource(dir=directory, files=files, confidence=1.0,

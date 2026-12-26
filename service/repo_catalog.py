@@ -108,7 +108,8 @@ async def get_catalog_async(gl_factory: Callable, force: bool = False) -> dict:
 #
 # A source screen candidate is a folder that directly holds a component HTML+TS pair under
 # projects/<project>/. Supporting folders are skipped. For aliased, menu-hosted projects such
-# as Financial -> finance, the component registry narrows those candidates to registered screens.
+# as Financial -> finance, the registry narrows ordinary components; dashboard entry
+# components and composite dashboards are kept because the form-viewer registry omits them.
 # The five Material-Management modules instead use config/mm_screen_mapping.json.
 # ----------------------------------------------------------------------
 SOURCE_PROJECT_RE = re.compile(r"(?:^|/)projects/([^/]+)/")
@@ -128,7 +129,7 @@ _source_async_lock: asyncio.Lock | None = None
 _source_refresh_task: asyncio.Task | None = None
 _source_retry_after = 0.0
 _SOURCE_CACHE_PATH = Path(__file__).resolve().parent.parent / "cache" / "source_repo_catalog.json"
-_SOURCE_CACHE_VERSION = 5  # composite screen entries replace child-only catalog entries
+_SOURCE_CACHE_VERSION = 7  # retain dashboard entry screens alongside registered Financial screens
 
 
 def _source_identity() -> str:
@@ -263,6 +264,27 @@ def build_source_catalog(tree: list[str], qc_modules: list[dict] | None = None,
         skey = re.sub(r"[^a-z0-9]", "", rest[-1].lower())
         modules.setdefault(mkey, {}).setdefault(skey, qc_screen_label.get((mkey, skey)) or _humanize(rest[-1]))
 
+    # A direct dashboard entry has a component pair named for its folder.
+    # A differently named pair in that folder can be a shared child component.
+    dashboard_entries: dict[str, dict[str, str]] = {}
+    tree_paths = set(tree)
+    for directory in files_by_dir:
+        parts = directory.split("/")
+        if len(parts) != 4 or parts[0].lower() != "projects" or parts[2].lower() != "dashboard":
+            continue
+        folder = parts[-1]
+        if (f"{directory}/{folder}.component.ts" not in tree_paths
+                or f"{directory}/{folder}.component.html" not in tree_paths):
+            continue
+        mkey = _normalize_module_text(parts[1])
+        if mkey in mm_keys:
+            continue
+        key = source_screen_discovery.normalize(folder)
+        default_label = (f"{composite_screens.catalog_label(directory, folder)} Dashboard"
+                         if folder.lower().endswith("dashboard") else _humanize(folder))
+        label = qc_screen_label.get((mkey, key)) or default_label
+        dashboard_entries.setdefault(mkey, {})[key] = label
+
     # A screen may be implemented by child components without a parent pair.
     for (mkey, skey), (directory, _files, composite_module_label, screen_label) in composite_screens.discover_sources(tree).items():
         if mkey in mm_keys:
@@ -270,24 +292,36 @@ def build_source_catalog(tree: list[str], qc_modules: list[dict] | None = None,
         labels[mkey] = (qc_module_label.get(mkey) or icon_labels.get(mkey)
                         or source_screen_discovery.SOURCE_PROJECT_LABELS.get(mkey)
                         or composite_module_label)
-        modules.setdefault(mkey, {})[skey] = qc_screen_label.get((mkey, skey)) or screen_label
+        label = (qc_screen_label.get((mkey, skey))
+                 or composite_screens.catalog_label(directory, screen_label))
+        modules.setdefault(mkey, {})[skey] = label
+        if "/dashboard/" in directory.lower():
+            dashboard_entries.setdefault(mkey, {})[skey] = label
         for path in _files:
             child = path.split("/", 1)[0]
             modules[mkey].pop(re.sub(r"[^a-z0-9]", "", child.lower()), None)
 
     # For aliased, menu-hosted projects, the registry provides a safer list
-    # than every component pair (many finance report subviews are not screens).
+    # of ordinary components than every pair (many finance report subviews
+    # are not screens). Keep dashboard entry components and composites too.
     if registry_text:
         for alias, project in source_screen_discovery.SOURCE_PROJECT_ALIASES.items():
             directories, unmatched = source_screen_discovery.registered_screen_dirs(
                 tree, alias, registry_text)
             if directories and not unmatched and project in modules:
-                modules[project] = {
+                registered = {
                     re.sub(r"[^a-z0-9]", "", d.rsplit("/", 1)[-1].lower()):
                     qc_screen_label.get((project, re.sub(r"[^a-z0-9]", "", d.rsplit("/", 1)[-1].lower())))
                     or _humanize(d.rsplit("/", 1)[-1])
                     for d in directories
                 }
+                # The form-viewer registry does not register these dashboards.
+                registered_labels = {source_screen_discovery.normalize(name) for name in registered.values()}
+                for key, name in dashboard_entries.get(project, {}).items():
+                    if key not in registered and source_screen_discovery.normalize(name) not in registered_labels:
+                        registered[key] = name
+                        registered_labels.add(source_screen_discovery.normalize(name))
+                modules[project] = registered
                 labels[project] = (qc_module_label.get(project)
                                    or source_screen_discovery.SOURCE_PROJECT_LABELS.get(project, labels[project]))
             elif directories or unmatched:
