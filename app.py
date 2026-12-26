@@ -921,7 +921,7 @@ async def _check_output_existing(out_gl: GitLabService, out_tree, module: str, s
     read, since that shouldn't block the generate pipeline."""
     resolved = await resolve_existing_precise(out_tree, module, screen_name) if out_tree is not None else None
     if resolved is None:
-        return build_new_path(module, screen_name), False, None, None
+        return build_new_path(module, screen_name, out_tree), False, None, None
     try:
         existing_feature = await asyncio.to_thread(out_gl.fetch_file, resolved.feature_path)
         existing_script  = await asyncio.to_thread(out_gl.fetch_file, resolved.script_path)
@@ -2085,7 +2085,9 @@ async def handle_discover(ws: WebSocket, session: dict, msg: dict):
             if existed:
                 conflicts[screen_name] = {"resolved": resolved, "existing_feature": ef, "existing_script": es, "source": c}
             else:
-                fresh.append((screen_name, c))
+                # Keep the tree-aware path resolved here (build_new_path saw out_tree),
+                # so the sweep reuses the existing module folder instead of re-deriving it.
+                fresh.append((screen_name, c, resolved))
 
         per_module[module] = {"fresh": fresh, "conflicts": conflicts, "candidates": candidates}
         new_count = len(fresh)
@@ -2178,12 +2180,11 @@ async def handle_start_sweep(ws: WebSocket, session: dict, msg: dict):
 
         module_screens = []
 
-        for screen_name, c in mdata["fresh"]:
+        for screen_name, c, resolved in mdata["fresh"]:
             screen_request = user_request or f"Generate Cypress tests for the {screen_name} screen in the {module} module."
             outcome = await _generate_one_screen(ws, src, module, screen_name, c, screen_request, label=f"{module}/{screen_name}")
             if outcome is None:
                 continue
-            resolved = build_new_path(module, screen_name)
             await send_log(ws, f"[{module}/{screen_name}] new — will create at {resolved.dir}.", "secondary")
             module_screens.append({
                 "resolved": resolved, "feature": outcome["feature"], "script": outcome["script"],

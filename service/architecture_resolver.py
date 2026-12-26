@@ -270,8 +270,48 @@ async def resolve_module_screens_precise(tree: list[str], module: str) -> list[R
     return results
 
 
-def build_new_path(module: str, screen: str) -> ResolvedFeature:
-    module_folder = f"{_pascal(module)}_Module"
+def _existing_module_folder(tree: list[str], module_norm: str) -> str | None:
+    """The exact spelling of a module folder already in the repo that matches
+    `module_norm`, or None. Two spellings of the same module normalize equal
+    (e.g. 'CRM-Sales' and 'CRMSales'), so when both exist we prefer the one
+    that keeps a word separator (the human-authored folder) over a collapsed
+    one, then the one holding more screens. Without this, a new screen for an
+    existing module is named by `_pascal`, which drops the hyphen and spawns a
+    duplicate module folder."""
+    if not module_norm:
+        return None
+    scoped = _searchable_tree(tree)
+    if scoped and scoped[0].startswith(REGRESSION_TESTING_PREFIX):
+        prefix = REGRESSION_TESTING_PREFIX
+    elif scoped and scoped[0].startswith(LEGACY_REGRESSION_TESTING_PREFIX):
+        prefix = LEGACY_REGRESSION_TESTING_PREFIX
+    else:
+        prefix = ""
+
+    counts: dict[str, int] = {}
+    for directory in _group_screen_folders(scoped):
+        rest = directory[len(prefix):] if prefix and directory.startswith(prefix) else directory
+        parts = [p for p in rest.split("/") if p]
+        if len(parts) < 2:
+            continue
+        folder = parts[0]
+        if _normalize_module_text(folder) == module_norm:
+            counts[folder] = counts.get(folder, 0) + 1
+    if not counts:
+        return None
+
+    def rank(name: str) -> tuple:
+        stem = re.sub(r"[_\-]?module$", "", name, flags=re.I)
+        has_separator = bool(re.search(r"[\s_-]", stem))
+        return (has_separator, counts[name], name)
+
+    return max(counts, key=rank)
+
+
+def build_new_path(module: str, screen: str, tree: list[str] | None = None) -> ResolvedFeature:
+    module_folder = _existing_module_folder(tree, _normalize_module_text(module)) if tree else None
+    if not module_folder:
+        module_folder = f"{_pascal(module)}_Module"
     screen_name = _pascal(screen)
     directory = f"Regression-Testing/{module_folder}/{screen_name}"
 
