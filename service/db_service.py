@@ -227,6 +227,101 @@ def get_sample_values(table_name: str, column_name: str, limit: int = 10) -> lis
     return [r["value"] for r in rows]
 
 
+def _pick_display_column(ref_table: str, hint: str = "") -> str:
+    """The human-readable column of a lookup table, chosen the way the screens
+    do: a "...NAME" column normally, a "...CODE" column when the field's
+    display hint asks for a code. Keeps the caller from having to know a
+    referenced table's column names before it can read a value from it."""
+    rows = _query(
+        "SELECT COLUMN_NAME AS name, DATA_TYPE AS type FROM INFORMATION_SCHEMA.COLUMNS"
+        " WHERE TABLE_NAME = %s ORDER BY ORDINAL_POSITION", (ref_table,))
+    text = [r["name"] for r in rows
+            if str(r["type"]).lower() in ("varchar", "nvarchar", "char", "nchar", "text", "ntext")]
+    if not text:
+        return ""
+    wants_code = "code" in (hint or "").lower()
+    for suffix in (("CODE", "NAME") if wants_code else ("NAME", "CODE")):
+        for name in text:
+            if name.upper().endswith(suffix):
+                return name
+    return text[0]
+
+
+def get_linked_values(table_name: str, fk_column: str, display_column: str = "",
+                      limit: int = 10) -> list:
+    """Real display values for a foreign-key column, restricted to the rows the
+    FK actually points at.
+
+    ``table_name.fk_column`` stores a surrogate id; the human-readable value
+    lives on the referenced table.  The referenced table/column are read from
+    the real FK metadata (never guessed), so one call answers "which values can
+    this field actually hold".
+
+    This matters for lookup tables shared by many entities or targeted by
+    several columns: sampling such a table directly returns values belonging to
+    other screens/levels.  Restricting to referenced rows filters to this
+    field's own values without needing to know the table's discriminator
+    column.
+
+    Falls back to sampling the referenced table when no row references the
+    column yet (a lookup whose rows are all selectable, but unused so far),
+    so a field never ends up with no value just because the screen has no
+    saved records."""
+    limit = min(limit, _MAX_SAMPLE_LIMIT)
+
+    if not _table_exists(table_name):
+        raise DbServiceError(f"no such table: {table_name!r}")
+    if not _column_exists(table_name, fk_column):
+        raise DbServiceError(f"no such column: {fk_column!r} on table {table_name!r}")
+
+    target = _query(
+        """SELECT TOP 1 OBJECT_NAME(fk.referenced_object_id) AS ref_table,
+                  c2.name AS ref_column
+             FROM sys.foreign_keys fk
+             JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+             JOIN sys.columns c1 ON c1.object_id = fkc.parent_object_id
+                                AND c1.column_id = fkc.parent_column_id
+             JOIN sys.columns c2 ON c2.object_id = fkc.referenced_object_id
+                                AND c2.column_id = fkc.referenced_column_id
+            WHERE OBJECT_NAME(fk.parent_object_id) = %s AND c1.name = %s""",
+        (table_name, fk_column),
+    )
+    if not target:
+        raise DbServiceError(
+            f"no foreign key on {table_name!r}.{fk_column!r} - use get_sample_values "
+            f"on the lookup table instead")
+
+    ref_table, ref_column = target[0]["ref_table"], target[0]["ref_column"]
+    if not display_column:
+        display_column = _pick_display_column(ref_table)
+        if not display_column:
+            raise DbServiceError(f"referenced table {ref_table!r} has no text column to display")
+    elif not _column_exists(ref_table, display_column):
+        # Name the referenced table and its real columns so the caller can fix
+        # the call instead of guessing a second time.
+        available = _query(
+            "SELECT COLUMN_NAME AS name FROM INFORMATION_SCHEMA.COLUMNS"
+            " WHERE TABLE_NAME = %s ORDER BY ORDINAL_POSITION", (ref_table,))
+        raise DbServiceError(
+            f"no such column: {display_column!r} on referenced table {ref_table!r}; "
+            f"its columns are: {', '.join(r['name'] for r in available)}")
+
+    # Every identifier below came from FK metadata or was validated above, so
+    # no arbitrary text reaches the identifier position (which SQL cannot
+    # parameterize anyway).
+    rows = _query(
+        f"SELECT DISTINCT TOP ({limit}) t.[{display_column}] AS value"
+        f"  FROM [{table_name}] s JOIN [{ref_table}] t"
+        f"    ON s.[{fk_column}] = t.[{ref_column}]"
+        f" WHERE t.[{display_column}] IS NOT NULL"
+    )
+    if not rows:
+        logger.info("get_linked_values: nothing references %s.%s yet — sampling %s.%s",
+                    table_name, fk_column, ref_table, display_column)
+        return get_sample_values(ref_table, display_column, limit)
+    return [r["value"] for r in rows]
+
+
 def value_exists(table_name: str, column_name: str, value: str) -> bool:
     """Check one displayed value without exporting a whole lookup column."""
     if not _table_exists(table_name) or not _column_exists(table_name, column_name):

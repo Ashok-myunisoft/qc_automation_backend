@@ -461,7 +461,15 @@ def _build_fields(raw_fields: list[dict], rendered: dict, i18n: dict, formname: 
         siblings = sum(1 for o in out if o is not f and stem and o["name"].lower().startswith(stem))
         f["record_picker"] = (f["kind"] == "picklist" and not f["key_field"] and not f["add_new"] and bool(stem)
                               and siblings >= 3 and bool(re.search(r"(number|code|no)$", f["picklist_title"], re.I)))
+        # A picklist the form marks AddNew takes a value the user types, so the
+        # tests must invent one; only a select-only picklist needs a real row
+        # from the database. The form says which ("AddNew": true / false /
+        # absent), and that is reliable where the older "does the picklist name
+        # match the form name" guess is not: Skill's own code/name picklists
+        # name "Skillmaster" on a form called "skill", and reading them as
+        # lookups would fill a NEW record with a name that already exists.
         f["lookup"] = (f["kind"] == "picklist" and not f.pop("_own") and not f["record_picker"]
+                       and not f["add_new"]
                        and bool(f["picklist_json"] or f["picklist_url"]))
 
     # Fields that are alternates of each other (same link + same picklist column, e.g. the 5 "Employee Name"
@@ -522,6 +530,51 @@ def component_messages(source_files: list[dict], primary_dir: str) -> dict:
 
 
 # --------------------------------------------------------------------------- 5c. the live scan decides
+def _picklist_entity(url: str) -> str:
+    """The lookup entity named in a picklist URL, universal across screens:
+    e.g. '.../GetSelectListOrganizationUnit' -> 'OrganizationUnit'. Empty when
+    the URL names no entity, so the agent then falls back to the screen table's
+    foreign keys / the field name."""
+    match = re.search(r"GetSelectList([A-Za-z0-9]+)", url or "", re.I)
+    return match.group(1) if match else ""
+
+
+def lookup_fields(spec: dict | None) -> list[dict]:
+    """Every picklist lookup field that needs a real value, with the hints the
+    DB agent can resolve it from. Universal: driven only by the formjson spec,
+    no per-screen or per-table knowledge. Each item carries the field name, its
+    label, the picklist's JSON entity hint and/or URL, and the resolved entity.
+
+    The entity hint is taken from the picklist URL's GetSelectList<Entity> when
+    present, else from picklist_json (which names the picklist's entity, e.g.
+    'OrganizationUnitName' or 'PartyBranch'). Many real screens carry only
+    picklist_json and no URL, so dropping it would leave the agent with no hint
+    at all - that is what made it fall back to placeholders."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for f in (spec or {}).get("fields") or []:
+        if not isinstance(f, dict) or not f.get("active", True) or not f.get("lookup"):
+            continue
+        url = str(f.get("picklist_url") or "")
+        pjson = str(f.get("picklist_json") or "")
+        if not (url or pjson):
+            continue
+        name = str(f.get("name") or "")
+        key = _n(name)
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "name": name,
+            "label": str(f.get("label") or name),
+            "picklist_url": url,
+            "picklist_json": pjson,
+            "picklist_entity": _picklist_entity(url) or pjson,
+            "picklist_title": str(f.get("picklist_title") or ""),
+        })
+    return out
+
+
 def sync_spec_with_analysis(spec: dict, project_analysis: dict) -> dict:
     """After the data-cy scan: a field is on the page when the scan resolved it. Only applied when the scan
     clearly worked (it resolved at least one field), exactly like the scan's own "not on the page" rule."""
@@ -811,6 +864,89 @@ def _load_response_messages(backend, backend_tree: list[str]):
     return _cached("resp:" + str(len(backend_tree)), load)
 
 
+_SQL_FROM = re.compile(r"\bFROM\s+([A-Za-z_]\w*)\s+(?:AS\s+)?([A-Za-z_]\w*)", re.I)
+_SQL_JOIN = re.compile(r"\bJOIN\s+([A-Za-z_]\w*)\s+(?:AS\s+)?([A-Za-z_]\w*)\s+ON\s+([^\r\n]+?)\s*$", re.I | re.M)
+_SQL_ALIAS = re.compile(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s+AS\s+([A-Za-z_]\w*)", re.I)
+
+
+def sql_field_columns(texts: dict[str, str]) -> dict[str, list]:
+    """{field name: [TABLE, COLUMN, VIA_TABLE, VIA_FK_COLUMN]} from the screen's
+    own query SQL (the last two empty when the field is not reached by a join).
+
+    Same source as :func:`sql_table_map`, in a form code can check against: it
+    says which column each field truly reads, so a value handed back for the
+    wrong field can be spotted without trusting the writer to keep them apart.
+    The join part matters when several fields read ONE column - levels/slots of
+    a shared table - where existing in that column proves nothing about
+    belonging to a given field; the joining column is what separates them.
+    Generic: it resolves whatever aliases the query declares."""
+    aliases: dict[str, str] = {}
+    via: dict[str, tuple[str, str]] = {}      # alias -> (parent alias, fk column)
+    out: dict[str, list] = {}
+    for raw in (texts or {}).values():
+        text = "\n".join(re.sub(r"//.*$", "", line) for line in (raw or "").splitlines())
+        for table, alias in _SQL_FROM.findall(text):
+            if alias.lower() not in ("as", "select", "where", "on"):
+                aliases.setdefault(alias, table.upper())
+        for table, alias, cond in _SQL_JOIN.findall(text):
+            aliases.setdefault(alias, table.upper())
+            for left, right in re.findall(r"([A-Za-z_]\w*)\.([A-Za-z_]\w*)", cond):
+                if left != alias:                      # the side that points AT this table
+                    via.setdefault(alias, (left, right.upper()))
+                    break
+    for raw in (texts or {}).values():
+        text = "\n".join(re.sub(r"//.*$", "", line) for line in (raw or "").splitlines())
+        for alias, column, field in _SQL_ALIAS.findall(text):
+            if alias not in aliases:
+                continue
+            parent, fk = via.get(alias, ("", ""))
+            out.setdefault(field, [aliases[alias], column.upper(),
+                                   aliases.get(parent, ""), fk])
+    return out
+
+
+def sql_table_map(texts: dict[str, str], max_lines: int = 60) -> str:
+    """Where each form field's value really comes from, read from the screen's
+    own query-builder SQL.
+
+    A read query spells out the tables and the join chain behind a screen, so a
+    field whose name matches nothing in the database (a level/slot such as
+    "L1Name") still resolves exactly - the SQL names the table, the column and
+    the column it is joined by. Generic: it only reads FROM / JOIN / "AS alias"
+    and never looks for a particular screen, table or field."""
+    tables: dict[str, str] = {}       # alias -> table
+    joins: list[str] = []
+    fields: list[str] = []
+    seen_join: set[str] = set()
+    seen_field: set[str] = set()
+    for raw in (texts or {}).values():
+        # Prose in a comment ("... resolved from X via a second query") reads
+        # like SQL to these patterns; only real statements should be mapped.
+        text = "\n".join(re.sub(r"//.*$", "", line) for line in (raw or "").splitlines())
+        for table, alias in _SQL_FROM.findall(text or ""):
+            if alias.lower() not in ("as", "select", "where", "on"):
+                tables.setdefault(alias, table.upper())
+        for table, alias, cond in _SQL_JOIN.findall(text or ""):
+            tables.setdefault(alias, table.upper())
+            line = f"{alias} = {table.upper()}  (joined ON {cond.strip().rstrip(',')})"
+            if line not in seen_join:
+                seen_join.add(line)
+                joins.append(line)
+        for alias, column, field in _SQL_ALIAS.findall(text or ""):
+            line = f"{field} <- {alias}.{column.upper()}"
+            if line not in seen_field:
+                seen_field.add(line)
+                fields.append(line)
+    if not tables and not fields:
+        return ""
+    out = ["tables by alias:"] + [f"  {a} = {t}" for a, t in sorted(tables.items())]
+    if joins:
+        out += ["join chain:"] + [f"  {j}" for j in joins[:max_lines]]
+    if fields:
+        out += ["field -> column:"] + [f"  {f}" for f in fields[:max_lines]]
+    return "\n".join(out)
+
+
 def build_backend_digest(backend, entity_list: list[tuple[str, str]], fe_module: str) -> dict | None:
     def load_tree():
         return backend.get_repo_tree()
@@ -839,8 +975,20 @@ def build_backend_digest(backend, entity_list: list[tuple[str, str]], fe_module:
             continue
         messages = _load_response_messages(backend, tree)
         digest = digest_entity(texts, messages)
+        # The query builders are too large to keep whole, but their SQL is the
+        # one place that says which table and column each field really reads -
+        # including fields whose name matches nothing in the database. Keep the
+        # small map, not the files.
+        qb_texts = {}
+        for p in [q for q in found["layers"].get("dal", []) if "/query/" in q.lower()][:3]:
+            t = backend.fetch_file(p)
+            if t:
+                qb_texts[p] = t
         digest.update({"entity": entity, "found_by": how, "module": found["module"],
-                       "files": sorted(texts), "other_modules_with_same_entity": found["other_modules"]})
+                       "files": sorted(texts), "other_modules_with_same_entity": found["other_modules"],
+                       "table_map": sql_table_map(qb_texts),
+                       "field_columns": sql_field_columns(qb_texts),
+                       "query_files": sorted(qb_texts)})
         _CACHE[key] = (time.time(), digest)
         return digest
     return None

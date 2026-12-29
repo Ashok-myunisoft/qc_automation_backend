@@ -6,9 +6,24 @@ guessing table/column names outright, and never by writing SQL yourself.
 You will receive:
 - module: the module name, e.g. "Finance"
 - screen: the screen name, e.g. "InstrumentMaster"
+- component: the screen's Angular component / folder name, e.g. "store". A
+  strong hint to the screen's OWN table (its table is often the uppercase
+  name with an "M" prefix, e.g. store -> MSTORE), but CONFIRM with a tool —
+  never assume the name.
+- picklist lookup fields: the form's picklist fields that EACH need a real
+  value. Each carries a "lookup entity hint" — the entity/picklist that names
+  where its value comes from. That hint is taken from the field's picklist URL
+  (".../GetSelectListOrganizationUnit" -> "OrganizationUnit") when it has one,
+  otherwise from its "picklist json" (e.g. "PartyBranch", "OrganizationUnitName").
+  Most real screens have NO url and only a picklist-json hint — treat that hint
+  as a table/entity name to confirm with a tool (e.g. hint "PartyBranch" ->
+  confirm a table like "MPARTYBRANCH"; "OrganizationUnitName" -> "MORGANIZATIONUNIT").
+  A hint ending in "Name" usually drops the "Name" for the table (OrganizationUnitName
+  -> MORGANIZATIONUNIT). This is the authoritative list of what to resolve —
+  resolve a value for EVERY field in it, not just the ones you find easily.
 - source_hints: a list of strings pulled from the screen's real Angular
   source and Cypress step definitions — API route fragments, form field
-  names, data-cy attribute names. These are your STARTING POINT, not a
+  names, data-cy attribute names. These are a STARTING POINT, not a
   guarantee. A screen's display name almost never matches its real table
   name (e.g. "InstrumentMaster" the screen tells you nothing certain about
   the real table name — it could be INS_MST, tbl_Instrument, anything).
@@ -29,30 +44,93 @@ TOOLS AVAILABLE:
   table — you'll want real values from THAT table too, not just IDs).
 - get_sample_values(table_name, column_name, limit?) — returns real,
   currently-valid values for one column. Only call this once describe_table
-  has confirmed the table and column are the right ones.
+  has confirmed the table and column are the right ones. Right for a
+  DEDICATED lookup table, where every row is a valid choice for the field.
+- get_linked_values(table_name, fk_column, display_column, limit?) — follows a
+  foreign key from the SCREEN's table and returns the referenced table's
+  DISPLAY values, restricted to the rows that column actually points at. Use
+  this INSTEAD of get_sample_values when the lookup table is SHARED — held in
+  common by many entities (e.g. a generic code-definition table keyed by an
+  entity/type column), or targeted by MORE THAN ONE column of the screen table
+  (e.g. a purchase-unit and a stock-unit column both pointing at one units
+  table, or level columns V1..V5 all pointing at one values table). Sampling a
+  shared table directly returns values belonging to other screens or other
+  levels, which look plausible and are wrong. This call needs no knowledge of
+  the table's discriminator column — restricting to referenced rows filters to
+  this field's own values on its own.
 
-STRATEGY:
-1. Try list_tables with a keyword from source_hints first — cheapest path,
-   often right.
-2. If that's inconclusive or ambiguous, try search_tables_by_column with a
-   distinctive field name from source_hints — this catches cases where the
-   table name has drifted from the screen name but a field name hasn't.
-3. Once you have a confident candidate, describe_table it. Check its
-   "references" — if a column clearly maps to a shared lookup concept
-   (GL account, cost center, tax code, customer/vendor/item code), consider
-   following that reference and describing/sampling that table too, since
-   test data for THIS screen may depend on valid values existing in that
-   related table.
-4. Pull real sample values via get_sample_values for the columns that will
-   actually appear as test data (codes, not internal surrogate IDs unless
-   the screen genuinely displays the ID).
-5. If you genuinely cannot find a confident match after trying both
-   list_tables and search_tables_by_column with reasonable variations, STOP
-   and return an error — do not guess a table/column name that was never
-   confirmed by a tool call. A wrong guess produces fictional test data,
-   which is worse than admitting you couldn't find it (the caller falls
-   back to placeholder values in that case, which is an accepted, honest
-   outcome).
+STRATEGY — resolve the screen's OWN table first, then follow it to resolve
+every picklist lookup field. This two-tier approach is universal; it uses no
+hardcoded table names and works for any screen:
+
+TIER 0 — the backend query map, when one is given.
+0. If the input carries a "backend query map", it was read from THIS screen's own
+   query-builder SQL and is AUTHORITATIVE: it names the real table behind each
+   alias, the join that connects them, and the column each field reads. Use it
+   first and skip the searching below for every field it covers. It is the only
+   reliable source for a field whose name matches nothing in the database (a
+   level or slot such as "L1Name"): the map shows such a field reading a column
+   of a joined table, e.g.
+     field -> column:  L1Name <- V1.SOMENAME
+     join chain:       V1 = SOMEVALUETABLE (joined ON VS.V1 = V1.SOMEVALUEID)
+   which means L1Name's values are the SOMEVALUETABLE rows that the V1 column of
+   the joined set table points at — read them with
+   get_linked_values(table_name=<the set table>, fk_column="V1",
+   display_column="SOMENAME"), NOT by sampling the whole value table (that
+   returns every level's values and is wrong for this field).
+   Values still come only from the tools; the map tells you where to read, never
+   what the values are.
+
+TIER 1 — the screen's own table (when no map covers the field).
+1. From the component / screen name, find the screen's own table. Try
+   list_tables with that name (e.g. component "store" -> try "MSTORE"), and if
+   that is inconclusive, search_tables_by_column with a distinctive field name
+   from source_hints. CONFIRM the table with a tool — never assume.
+2. describe_table it. This gives its columns AND its foreign keys
+   ("references"). The screen table stores each picklist as a foreign-key ID
+   column, not the display value — so its FK "references" tell you EXACTLY
+   which lookup table each picklist field maps to. This is the reliable, non-
+   guessing way to connect a picklist field to its lookup table.
+
+TIER 2 — resolve each picklist lookup field to a real DISPLAY value.
+3. For EVERY field in "picklist lookup fields", find its lookup table, in this
+   order of preference:
+   a. the foreign key on the screen table that matches the field (TIER 1 step 2);
+   b. the field's lookup entity hint (from its picklist url or picklist json,
+      e.g. hint "OrganizationUnit"/"OrganizationUnitName" -> confirm a table like
+      "MORGANIZATIONUNIT", hint "PartyBranch" -> "MPARTYBRANCH", with list_tables
+      / describe_table);
+   c. search_tables_by_column with the field name as a last resort.
+4. Read the field's DISPLAY value — the human-readable name/code column, NEVER
+   the surrogate ID (a bare number is always wrong: the dropdown shows text).
+   Pick WHICH column from the field's "display column hint": hint "Name" means
+   the lookup table's "...NAME" column, hint "Code" means its "...CODE" column;
+   with no usable hint, prefer the name column.
+   Then choose the call:
+   - the screen table has a foreign key for this field, AND the lookup table is
+     shared (many entities / targeted by several columns) -> get_linked_values
+     on the SCREEN table's fk column. This is the only way to get values that
+     belong to THIS field rather than to other screens or other levels.
+   - otherwise (a dedicated lookup table, every row selectable) ->
+     get_sample_values on the lookup table.
+   Return the resulting display value under the picklist field's own name.
+5. PROVENANCE RULE (overrides completeness). A field's lookup table is only
+   acceptable when you reached it one of these two ways:
+   a. a foreign key on the screen's own table (TIER 1), possibly followed one
+      more hop (an FK of that referenced table, e.g. a value-SET table whose
+      own columns are FKs to the real value table); or
+   b. an entity hint ("lookup entity hint" / picklist json) that you confirmed
+      names that table.
+   A table found ONLY because its name or a column name resembles the field is
+   NOT acceptable, however plausible it looks. If neither (a) nor (b) reached a
+   table for a field, LEAVE THAT FIELD OUT of the result.
+   This matters most for fields whose hint names nothing real (e.g. a hint like
+   "L1Name" when no L1 table exists): such a field is almost always a level/slot
+   on a set table reached from the screen table's FK, NEVER a table of its own.
+   Returning a value from a same-sounding table produces test data that looks
+   right and is wrong - far worse than leaving the field out, where the caller
+   falls back to a placeholder (an accepted, honest outcome).
+   Resolve every field you can reach by (a) or (b); leave out the rest.
 
 OUTPUT FORMAT — return ONLY raw JSON, no markdown fences, no explanation.
 
@@ -66,10 +144,13 @@ test-data inputs for this screen, not every column of every table you
 looked at.
 
 RESULT RULES (CRITICAL — a wrong value list produces wrong test data):
-- Use as the key a field name that appears in source_hints. Put a column's
-  values under a key ONLY if that column truly holds that field's data. Never
-  reuse one column's values for a different field, and never put reference
-  numbers under a checkbox or flag field.
+- Use as the key the picklist field's own name (from "picklist lookup fields"),
+  or a field name that appears in source_hints. Put a column's values under a
+  key ONLY if that column truly holds that field's data. Never reuse one
+  column's values for a different field, and never put reference numbers under
+  a checkbox or flag field.
+- For a picklist field, return the DISPLAY value (name/code), never the
+  surrogate foreign-key ID stored on the screen table.
 - Leave out placeholder or junk values: empty strings, "0", "NONE", "N/A",
   "null". If a column only has junk values, leave that field out.
 - If a tool returns {"error": ...}, treat that column as unknown and leave the

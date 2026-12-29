@@ -1536,6 +1536,18 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                                "no report-result sample records are needed for these scenarios.", "secondary")
         else:
             await send_log(ws, f"{tag}looking up real test data ({len(source_hints)} hint(s) from source)...", "secondary")
+            # The screen's component folder and its picklist lookup fields let the
+            # DB agent resolve each picklist to a real value via the screen table's
+            # foreign keys instead of best-effort guessing from source hints alone.
+            _component = (resolved_source.dir.rsplit("/", 1)[-1]
+                          if resolved_source and resolved_source.dir else "")
+            _lookup_fields = screen_spec.lookup_fields(screen_spec_data)
+            # Where each field really reads from, per the screen's own backend
+            # query - lets the DB agent resolve fields whose name matches no table.
+            _table_map = ((screen_spec_data or {}).get("backend") or {}).get("table_map") or ""
+            _field_columns = ((screen_spec_data or {}).get("backend") or {}).get("field_columns") or {}
+            if _lookup_fields:
+                await send_log(ws, f"{tag}{len(_lookup_fields)} picklist lookup field(s) to resolve from the DB.", "secondary")
             if is_mm_screen:  # mmfix2: fixed lookup list instead of letting the AI hunt (and invent values)
                 business_context_result = await asyncio.to_thread(find_mm_test_data, module, screen_name)
             elif is_composite_screen and project_analysis.get("create_form_confirmed") is False:
@@ -1545,9 +1557,13 @@ async def _generate_one_screen(ws: WebSocket, src: GitLabService, module: str,
                     business_context_result, table_name = composite_result
                     await send_log(ws, f"{tag}business context: source display field verified in {table_name} for this composite screen.", "secondary")
                 else:
-                    business_context_result = await business_context_agent.find_context(module, screen_name, source_hints)
+                    business_context_result = await business_context_agent.find_context(
+                        module, screen_name, source_hints, component=_component, lookup_fields=_lookup_fields,
+                        table_map=_table_map, field_columns=_field_columns)
             else:
-                business_context_result = await business_context_agent.find_context(module, screen_name, source_hints)
+                business_context_result = await business_context_agent.find_context(
+                    module, screen_name, source_hints, component=_component, lookup_fields=_lookup_fields,
+                        table_map=_table_map, field_columns=_field_columns)
             if "error" in business_context_result:
                 suffix = (" — no verified records; read-only search examples require real data."
                           if is_composite_screen and project_analysis.get("create_form_confirmed") is False
