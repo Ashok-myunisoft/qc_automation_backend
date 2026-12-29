@@ -30,16 +30,27 @@ def _screen_label(spec: dict) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^A-Za-z0-9 ]+", " ", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name))).strip() or "Item"
 
 
-def _business_value(ctx: dict | None, f: dict):
+def _business_values(ctx: dict | None, f: dict) -> list[str]:
+    """Every real value the lookup returned for this field, not just the first.
+
+    An update row has to set a value the record does not already hold, so one
+    value is never enough: the repair step then has nothing to switch to and
+    falls back to a placeholder, which a select-only picklist cannot accept."""
     if not isinstance(ctx, dict):
-        return None
+        return []
     wanted = {_n(f["name"]), _n(f["label"]), _n(f["name"].replace(spec_prefix(f), ""))}
     wanted.discard("")
     for k, v in ctx.items():
         nk = _n(k)
         if nk and any(nk == w or nk in w or w in nk for w in wanted) and v not in (None, "", [], {}):
-            return str(v if not isinstance(v, (list, tuple)) else v[0])
-    return None
+            values = v if isinstance(v, (list, tuple)) else [v]
+            return [str(x) for x in values if str(x).strip()]
+    return []
+
+
+def _business_value(ctx: dict | None, f: dict):
+    values = _business_values(ctx, f)
+    return values[0] if values else None
 
 
 def spec_prefix(f: dict) -> str:
@@ -109,9 +120,20 @@ def build_value_pool(spec: dict, business_context: dict | None = None) -> dict:
                              "date in the screen's own format" + (f" ({spec['date_format']})" if spec.get("date_format") else ""))
         elif f["lookup"] or f["kind"] == "picklist" and not f["key_field"]:
             real = _business_value(business_context, f)
-            entry["valid"] = real if real else f"PLACEHOLDER_{re.sub(r'[^A-Za-z0-9]+', '_', f['label']).strip('_')}"
-            entry["note"] = "existing record of another entity: real value from Business Context" if real else \
-                "existing record of another entity: no real data found"
+            if real:
+                entry["valid"] = real
+                entry["note"] = "existing record of another entity: real value from Business Context"
+            elif not f["required"]:
+                # Nothing can be typed into a select-only picklist, so a
+                # placeholder here is a value no run can pick. The field is
+                # optional, so leaving it empty is a valid, passing choice.
+                entry["valid"] = ""
+                entry["note"] = ("existing record of another entity: no real data found and the field is "
+                                 "optional - leave it empty, never invent a value to select")
+            else:
+                entry["valid"] = f"PLACEHOLDER_{re.sub(r'[^A-Za-z0-9]+', '_', f['label']).strip('_')}"
+                entry["note"] = ("existing record of another entity: no real data found, and the field is "
+                                 "required - the placeholder marks a value a human must supply")
         elif f["type"] in ("number", "percentage", "int", "decimal"):
             entry.update(_number_values(f))
         else:
@@ -358,9 +380,19 @@ def build_update_pool(spec: dict, business_context: dict | None = None) -> dict:
                     + (f" ({spec['date_format']})" if spec.get("date_format") else "")
                     + "; use a past date only when the source does not forbid it")
         elif group == "picklist":
-            real = _business_value(business_context, f)
-            vals = [("existing record", real if real else f"PLACEHOLDER_{re.sub(r'[^A-Za-z0-9]+', '_', f['label']).strip('_')}")]
-            note = "lookup of another entity: only this value is known - one row per record"
+            real = _business_values(business_context, f)
+            if real:
+                # Every real value found, like the combobox options above: a row
+                # must change the field to one the record does not already hold,
+                # and only a value that exists can be selected at all.
+                vals = [("existing record", v) for v in real]
+                note = ("lookup of another entity: these are the real values that exist - use a different "
+                        "one per row, never a value outside this list")
+            else:
+                # No real value means no value this field could be changed TO:
+                # an update row for it could only select something that is not
+                # in the list. Leave the field out of the pool so no row tries.
+                continue
         elif group == "number":
             vals = _number_update_values(f)
         else:

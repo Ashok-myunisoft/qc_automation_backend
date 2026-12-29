@@ -1676,7 +1676,13 @@ def _p_coverage_creates(items, ctx):
                     labels.append(f"{f['label']} {st.lower()} saved")
     for f in ctx.fields:
         cap = int(f.get("max_length") or 0)
-        if f["readonly"] or cap < 2 or f["kind"] not in ("input", "textarea", "picklist"):
+        # A maximum-length row fills a field with padding, which only works
+        # where the value is TYPED. A lookup picklist is select-only: padding
+        # its value produces something absent from the list, so the row could
+        # never pass. The screen's own code/name picklists are typed and keep
+        # their max-length rows.
+        if (f["readonly"] or cap < 2 or f["kind"] not in ("input", "textarea", "picklist")
+                or f.get("lookup")):
             continue
         if any(len(r.get(f["name"], "")) == cap for r in saved):
             continue
