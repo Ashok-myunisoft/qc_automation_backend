@@ -129,7 +129,7 @@ _source_async_lock: asyncio.Lock | None = None
 _source_refresh_task: asyncio.Task | None = None
 _source_retry_after = 0.0
 _SOURCE_CACHE_PATH = Path(__file__).resolve().parent.parent / "cache" / "source_repo_catalog.json"
-_SOURCE_CACHE_VERSION = 7  # retain dashboard entry screens alongside registered Financial screens
+_SOURCE_CACHE_VERSION = 9  # discover an MM module's master/report/dashboard screens too, not only its mapped transactions
 
 
 def _source_identity() -> str:
@@ -256,7 +256,12 @@ def build_source_catalog(tree: list[str], qc_modules: list[dict] | None = None,
         if not rest or any(p.lower() in SOURCE_SKIP_SEGMENTS for p in rest):
             continue
         mkey = _normalize_module_text(m.group(1))
-        if not mkey or mkey in mm_keys:             # MM modules are taken from the mapping instead
+        # Only an MM module's /transaction/ folder is taken from the mapping
+        # instead (those screens share one BIZTRANSACTIONCLASS-driven component,
+        # so there is no per-screen folder to discover here). Its /master/,
+        # /report/ and /dashboard/ folders are ordinary screens and must still
+        # go through normal discovery, or they never appear anywhere.
+        if not mkey or (mkey in mm_keys and rest[0].lower() == "transaction"):
             continue
         labels.setdefault(mkey, qc_module_label.get(mkey) or icon_labels.get(mkey)
                           or source_screen_discovery.SOURCE_PROJECT_LABELS.get(mkey)
@@ -277,8 +282,8 @@ def build_source_catalog(tree: list[str], qc_modules: list[dict] | None = None,
                 or f"{directory}/{folder}.component.html" not in tree_paths):
             continue
         mkey = _normalize_module_text(parts[1])
-        if mkey in mm_keys:
-            continue
+        # Already scoped to parts[2] == "dashboard" above, so this is never an
+        # MM module's /transaction/ folder - the MM mapping skip does not apply.
         key = source_screen_discovery.normalize(folder)
         default_label = (f"{composite_screens.catalog_label(directory, folder)} Dashboard"
                          if folder.lower().endswith("dashboard") else _humanize(folder))
@@ -286,8 +291,14 @@ def build_source_catalog(tree: list[str], qc_modules: list[dict] | None = None,
         dashboard_entries.setdefault(mkey, {})[key] = label
 
     # A screen may be implemented by child components without a parent pair.
-    for (mkey, skey), (directory, _files, composite_module_label, screen_label) in composite_screens.discover_sources(tree).items():
-        if mkey in mm_keys:
+    # The registry separates those from menu folders, whose children are each
+    # a screen and must stay in the list instead of the folder that holds them.
+    registered_dirs = source_screen_discovery.all_registered_screen_dirs(tree, registry_text)
+    for (mkey, skey), (directory, _files, composite_module_label, screen_label) in composite_screens.discover_sources(tree, registered_dirs).items():
+        # Same scoping as the direct-component loop above: only an MM module's
+        # own /transaction/ folder is excluded (covered by the MM mapping instead).
+        dir_parts = directory.split("/")
+        if mkey in mm_keys and len(dir_parts) > 2 and dir_parts[2].lower() == "transaction":
             continue
         labels[mkey] = (qc_module_label.get(mkey) or icon_labels.get(mkey)
                         or source_screen_discovery.SOURCE_PROJECT_LABELS.get(mkey)
@@ -352,9 +363,15 @@ def build_source_catalog(tree: list[str], qc_modules: list[dict] | None = None,
             continue
         for module in info.get("modules") or []:
             target = next((item for item in result if _normalize_module_text(item["module"]) == _normalize_module_text(module)), None)
-            if target and _humanize(name) not in target["screens"]:
-                target["screens"].append(_humanize(name))
-                target["screens"].sort(key=str.lower)
+            if not target:
+                continue
+            # Normal discovery may already list this folder under a plainer
+            # label (e.g. "Itemparty"); the mapping's spaced label matches the
+            # live menu, so replace any same-screen entry rather than duplicate.
+            target["screens"] = [s for s in target["screens"]
+                                 if source_screen_discovery.normalize(s) != wanted]
+            target["screens"].append(_humanize(name))
+            target["screens"].sort(key=str.lower)
     result.sort(key=lambda r: r["module"].lower())
     return result
 

@@ -94,3 +94,24 @@ def registered_screen_dirs(tree: list[str], module: str, registry_text: str) -> 
             continue
         selected[matches[0][2]] = None
     return sorted(selected), unmatched
+
+
+def all_registered_screen_dirs(tree: list[str], registry_text: str | None) -> set[str]:
+    """Every folder the registry declares a screen, across all source projects.
+
+    registered_screen_dirs() answers one project at a time for the module list.
+    Telling a composite screen from a menu folder needs the whole set, because
+    the folders being judged belong to many projects.
+    """
+    if not registry_text:
+        return set()
+    projects = {path.split("/")[1] for path in tree
+                if path.startswith("projects/") and path.count("/") > 1}
+    found: set[str] = set()
+    for project in projects:
+        try:
+            directories, _unmatched = registered_screen_dirs(tree, project, registry_text)
+        except Exception:                      # one bad project must not lose the rest
+            continue
+        found.update(directories)
+    return found
