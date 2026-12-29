@@ -129,7 +129,7 @@ _source_async_lock: asyncio.Lock | None = None
 _source_refresh_task: asyncio.Task | None = None
 _source_retry_after = 0.0
 _SOURCE_CACHE_PATH = Path(__file__).resolve().parent.parent / "cache" / "source_repo_catalog.json"
-_SOURCE_CACHE_VERSION = 9  # discover an MM module's master/report/dashboard screens too, not only its mapped transactions
+_SOURCE_CACHE_VERSION = 10  # one entry per MM module: mapped transactions merged into the discovered module
 
 
 def _source_identity() -> str:
@@ -339,10 +339,21 @@ def build_source_catalog(tree: list[str], qc_modules: list[dict] | None = None,
                 logger.warning("source catalog registry incomplete for %s: %d folders, %d unmatched",
                                alias, len(directories), len(unmatched))
 
-    result = [{"module": labels[k], "screens": sorted(v.values(), key=str.lower)} for k, v in modules.items() if v]
+    # An MM module's transaction screens share one component, so they have no
+    # folder to discover and come from the mapping instead - but they belong to
+    # the SAME module as its discovered master/report/dashboard screens. Adding
+    # them to the module dict keyed by module (rather than appending a second
+    # row) keeps one entry per module by construction, and collapses spellings
+    # that differ between the two sources ("JobWork" / "Jobwork").
     for label, screens in mm.items():
         mkey = _normalize_module_text(label)
-        result.append({"module": qc_module_label.get(mkey) or icon_labels.get(mkey, label), "screens": list(screens)})
+        if not mkey:
+            continue
+        labels.setdefault(mkey, qc_module_label.get(mkey) or icon_labels.get(mkey) or label)
+        for screen in screens:
+            modules.setdefault(mkey, {}).setdefault(source_screen_discovery.normalize(screen), screen)
+
+    result = [{"module": labels[k], "screens": sorted(v.values(), key=str.lower)} for k, v in modules.items() if v]
     # A menu may expose a master owned by another source project. Include it
     # only while its declared component pair exists in this source tree.
     try:
