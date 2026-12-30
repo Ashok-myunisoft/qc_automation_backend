@@ -1,4 +1,4 @@
-# AGENTS.md — QC Test Console
+# AGENTS.md — QC Automation Console
 
 Instructions for **coding assistants** (Claude Code, Codex, Cursor) working in this repo.
 
@@ -11,10 +11,15 @@ Instructions for **coding assistants** (Claude Code, Codex, Cursor) working in t
 
 ## 1. What this project is
 
-A **QC Test Console**: a FastAPI service that generates **Gherkin feature files** and
-**Cypress step scripts** for screens of **GoodBooks ERP** (an Angular micro-frontend app
-with a C# backend), then pushes the approved output to a separate QC automation repo and
-runs Cypress against the live ERP.
+The **QC Automation Console**: a FastAPI service that generates **Gherkin feature files**
+and **Cypress step scripts** for screens of **GoodBooks ERP** (an Angular micro-frontend
+app with a C# backend), then pushes the approved output to a separate QC automation repo
+and runs Cypress against the live ERP.
+
+> **Sibling project.** `qc_run_only_backend` is the **QC Run Console** — a stripped-down,
+> developer-facing build that only fetches a screen's feature + script from the QC repo
+> and runs them with Cypress. No generation, no editing, no push, no AI. This repo is the
+> full product; that one is a subset. Don't copy generation code into it.
 
 The console reads the ERP's own source from GitLab, matches each screen to its FormJSON
 and backend code, scans the live running ERP for real `data-cy` selectors, looks up real
